@@ -37,7 +37,7 @@ jobs:
 
       # Bump nuspec version from tag (vl-0.1.0-preview → 0.1.0-preview)
       - name: Set version from tag
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
         shell: pwsh
         run: |
           $tag     = "${{ github.ref_name }}"           # e.g. vl-0.1.0-preview
