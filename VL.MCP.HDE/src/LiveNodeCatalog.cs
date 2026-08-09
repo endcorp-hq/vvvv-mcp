@@ -215,11 +215,14 @@ internal class LiveNodeCatalog
             symbolSources = symbolStats.OrderByDescending(s => s.Nodes).Take(25).ToList()
         };
 
-        // Merge duplicates by FullName — prefer entries with more pin info
+        // Merge duplicates by FullName — prefer entries with optional/hidden pin metadata
+        // (from the compilation-symbol path) over factory-path entries (which have no
+        // IsOptional/IsHidden info). Break ties by richest description (most pins, real types).
         var merged = nodes
             .GroupBy(n => n.FullName, StringComparer.OrdinalIgnoreCase)
             .Select(g => g
-                .OrderByDescending(n => n.Inputs.Count + n.Outputs.Count)
+                .OrderByDescending(n => n.Inputs.Count(p => p.IsOptional || p.IsHidden) + n.Outputs.Count(p => p.IsOptional || p.IsHidden))
+                .ThenByDescending(n => n.Inputs.Count + n.Outputs.Count)
                 .ThenByDescending(n => n.Inputs.Count(p => p.Type.Length > 0))
                 .First())
             .ToList();
@@ -500,10 +503,20 @@ internal class LiveNodeCatalog
                 pname ??= accessors.Prop(dt, "Name")?.GetValue(def)?.ToString();
                 if (string.IsNullOrEmpty(pname)) continue;
 
-                // Visibility: PinVisibility enum (Visible / Optional / Hidden / …)
+                // Visibility: PinVisibility enum (Visible / Optional / Hidden / …).
+                // The Visibility property is often on an interface (IPinDefinition) and
+                // may be explicitly implemented — AccessorCache.Prop now searches
+                // interfaces as fallback so this works even with explicit implementations.
                 var visibility = accessors.Prop(dt, "Visibility")?.GetValue(def)?.ToString() ?? "";
                 var isVisible = accessors.Prop(pt, "IsVisible")?.GetValue(pin) as bool? ?? true;
                 var hidden = !isVisible || visibility.Contains("Hidden", StringComparison.OrdinalIgnoreCase);
+
+                // IsOptional: primary = PinVisibility.Optional in Visibility string.
+                // Fallback: check IsOptional bool property directly on definition or pin
+                // (some node implementations expose it as a plain bool instead of the enum).
+                var isOptional = visibility.Contains("Optional", StringComparison.OrdinalIgnoreCase)
+                    || (accessors.Prop(dt, "IsOptional")?.GetValue(def) as bool? ?? false)
+                    || (accessors.Prop(pt, "IsOptional")?.GetValue(pin) as bool? ?? false);
 
                 // Type
                 var typeObj = accessors.Prop(dt, "Type")?.GetValue(def) ?? accessors.Prop(pt, "Type")?.GetValue(pin);
@@ -545,7 +558,7 @@ internal class LiveNodeCatalog
                     DefaultValue = defVal.Length > 60 ? defVal[..60] : defVal,
                     IsPinGroup = isGroup,
                     IsHidden = hidden,
-                    IsOptional = visibility.Contains("Optional", StringComparison.OrdinalIgnoreCase),
+                    IsOptional = isOptional,
                     IsState = isState
                 });
             }
@@ -607,7 +620,21 @@ internal class LiveNodeCatalog
         {
             var key = (t, name);
             if (_props.TryGetValue(key, out var p)) return p;
+            // Primary: declared public instance property on the concrete type
             p = t.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+            // Fallback: search interface properties — covers explicit interface
+            // implementations (e.g. IInputPinDefinition.Visibility in VL.Lang
+            // is often explicitly implemented on the concrete type, so it is
+            // NOT findable via GetProperty(Public|Instance) on the concrete type
+            // but IS findable on the declaring interface).
+            if (p is null)
+            {
+                foreach (var iface in t.GetInterfaces())
+                {
+                    var ip = iface.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+                    if (ip is not null) { p = ip; break; }
+                }
+            }
             _props[key] = p;
             return p;
         }

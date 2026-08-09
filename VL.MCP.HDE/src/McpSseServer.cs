@@ -233,7 +233,7 @@ internal static class ToolSchemas
         Tool("close_document_in_vvvv", "Close a document in vvvv.",
             new { filePath = Prop("string", "Absolute path"),
                   save     = Prop("boolean", "Save before close") }, ["filePath"]),
-        Tool("save_document_in_vvvv", "Save a document in vvvv. Use 'all' to save all.",
+        Tool("save_document_in_vvvv", "Save a document in vvvv to disk. Blocks until the file is written. Use 'all' to save all open documents, or pass a specific absolute path.",
             new { filePath = Prop("string", "Absolute path or 'all'") }, ["filePath"]),
         Tool("reload_file_in_vvvv", "Force vvvv to reload a .vl file from disk.",
             new { filePath = Prop("string", "Absolute path") }, ["filePath"]),
@@ -242,7 +242,7 @@ internal static class ToolSchemas
 
         // ── Shared Core tools (same implementations as the external MCP server) ──
         Tool("build_patch",
-            "Build a whole connected subgraph in ONE call: resolves nodes against the live vvvv registry (exact pins+types), adds NuGet deps, declares pins with correct visibility, auto-layouts, wires links (pin groups auto-index; endpoints accept 'key.Pin' or existing pin IDs from read_patch), saves, reloads, reports compile errors. THE primary way to create patch content.",
+            "Build a whole connected subgraph in ONE call: resolves nodes against the live vvvv registry (exact pins+types), adds NuGet deps, declares pins with correct visibility, auto-layouts, wires links (pin groups auto-index; endpoints accept 'key.Pin' or existing pin IDs from read_patch), saves, reloads, reports compile errors. If the target file doesn't exist yet (new unsaved sketch), the bridge saves it first so vvvv's document ID is preserved (result: savedFirst:true). THE primary way to create patch content.",
             new { spec = Prop("string", "JSON build spec: { filePath, nodes:[{key,name,category?,package?,kind?,bounds?,values?}], pads:[{key,type,value?,bounds?}], links:[{from,to}], verify?, open?, verbosity? }") },
             ["spec"]),
         Tool("search_nodes_live",
@@ -255,7 +255,7 @@ internal static class ToolSchemas
             new { name = Prop("string", "Node name (e.g. 'Box', 'LFO', 'Rotation (Successive)')"),
                   category = Prop("string", "Optional category hint to disambiguate") }, ["name"]),
         Tool("refresh_live_nodes", "Rebuild the live node snapshot (e.g. after installing a pack).", new { }, []),
-        Tool("read_patch", "Parse a .vl patch file: nodes, pins, links, pads, dependencies.",
+        Tool("read_patch", "Parse a .vl patch file: nodes, pins, links, pads, dependencies. Requires the file to exist on disk — new vvvv sketches are only saved when the user presses Ctrl+S (or call save_document_in_vvvv first).",
             new { filePath = Prop("string", "Absolute path to the .vl file") }, ["filePath"]),
         Tool("explain_patch", "Natural-language explanation of a .vl patch.",
             new { filePath = Prop("string", "Absolute path to the .vl file") }, ["filePath"]),

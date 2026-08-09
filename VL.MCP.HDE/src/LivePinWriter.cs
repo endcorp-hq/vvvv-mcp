@@ -193,14 +193,17 @@ internal class LivePinWriter
     }
 
     /// <summary>
-    /// Commits a newly reloaded Document into the live solution so the editor canvas refreshes.
+    /// Commits a newly reloaded Document into the live solution so the editor canvas refreshes
+    /// AND triggers recompilation so the new structure is not reverted on focus.
     /// Called after Document.ReloadAsync returns the new immutable Document — without this step
     /// the new document is never wired into DevEnvHost.CurrentSolution and the editor keeps
     /// showing the old (pre-reload) content.
     ///
-    /// Pattern: DevEnvHost.CurrentSolution → ReplaceDescendent(newDoc) → MakeCurrent(UpdateUIAndRuntime, canvas).
-    /// The canvas is the document's ImplicitEntryPointCanvas so the editor navigates to and
-    /// refreshes the correct canvas (the Application Group canvas where nodes are placed).
+    /// Uses SolutionUpdateKind.Default (0xFF) which includes AffectCompilation (0x08).
+    /// UpdateUIAndRuntime (0x11) alone is NOT enough for structural changes: it skips compilation,
+    /// so vvvv detects model≠compiled mismatch on focus and reverts the canvas.
+    ///
+    /// Pattern: DevEnvHost.CurrentSolution → ReplaceDescendent(newDoc) → MakeCurrent(Default, canvas).
     /// Must be called on the vvvv UI thread (already the case from ReloadDocumentFromDiskAsync).
     /// </summary>
     internal static string? CommitDocument(object newDoc)
@@ -225,7 +228,10 @@ internal class LivePinWriter
             var canvas = ReadMember(newDoc, "ImplicitEntryPointCanvas")
                       ?? ReadMember(nextSolution, "Canvas");
 
-            _makeCurrent!.Invoke(null, new object?[] { nextSolution, SolutionUpdateKind.UpdateUIAndRuntime, canvas });
+            // Default (0xFF) includes AffectCompilation (0x08) which is required for structural
+            // changes. UpdateUIAndRuntime (0x11) only updates the visual model without triggering
+            // compilation — vvvv detects the model/compiled mismatch on focus and reverts.
+            _makeCurrent!.Invoke(null, new object?[] { nextSolution, SolutionUpdateKind.Default, canvas });
             return null; // success
         }
         catch (Exception ex)

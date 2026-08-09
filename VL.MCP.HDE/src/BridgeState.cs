@@ -307,12 +307,14 @@ internal class BridgeState
 
         var hadUnsavedChanges = doc.GetType().GetProperty("IsChanged")?.GetValue(doc) as bool? ?? false;
 
-        // ── Reload strategy: ReloadAsync only — no CommitDocument ───────────────
-        // Document.ReloadAsync updates DevEnvHost.CurrentSolution internally as part
-        // of its completion. Calling CommitDocument after it (ReplaceDescendent +
-        // MakeCurrent) was found to REVERT the state ReloadAsync just set — the nodes
-        // appear briefly then vanish when vvvv gets focus. Simply awaiting ReloadAsync
-        // and letting the caller call OpenCanvas is sufficient.
+        // ── Reload + CommitDocument ───────────────────────────────────────────
+        // Document.ReloadAsync(bool) returns Task<Document> — a NEW immutable Document
+        // parsed from disk. We must capture that result and pass it to
+        // LivePinWriter.CommitDocument, which calls:
+        //   DevEnvHost.CurrentSolution → ReplaceDescendent(newDoc) → MakeCurrent(UpdateUIAndRuntime)
+        // Without CommitDocument the new Document is NEVER wired into the live solution and
+        // the editor keeps showing the old patch content. The earlier "vanishing" bug was
+        // caused by calling CommitDocument with the OLD doc (before reload), not the new one.
 
         var reloadMethod = doc.GetType().GetMethod("ReloadAsync");
         if (reloadMethod is null)
@@ -327,9 +329,23 @@ internal class BridgeState
             {
                 try
                 {
+                    object? newDoc = null;
                     if (reloadMethod.Invoke(doc, new object[] { true }) is Task t)
+                    {
                         await t;
-                    tcs.SetResult(null);
+                        // Read the Task<Document>.Result via reflection
+                        newDoc = t.GetType().GetProperty("Result")?.GetValue(t);
+                    }
+
+                    if (newDoc is null)
+                    {
+                        tcs.SetResult("ReloadAsync returned null document");
+                        return;
+                    }
+
+                    // Commit into DevEnvHost.CurrentSolution so the editor canvas refreshes.
+                    var commitErr = LivePinWriter.CommitDocument(newDoc);
+                    tcs.SetResult(commitErr); // null = success
                 }
                 catch (Exception ex) { tcs.SetResult(ex.GetBaseException().Message); }
             }, null);
@@ -338,9 +354,14 @@ internal class BridgeState
         {
             try
             {
+                object? newDoc = null;
                 if (reloadMethod.Invoke(doc, new object[] { true }) is Task t)
+                {
                     await t;
-                tcs.SetResult(null);
+                    newDoc = t.GetType().GetProperty("Result")?.GetValue(t);
+                }
+                var commitErr = newDoc is not null ? LivePinWriter.CommitDocument(newDoc) : "ReloadAsync returned null document";
+                tcs.SetResult(commitErr);
             }
             catch (Exception ex) { tcs.SetResult(ex.GetBaseException().Message); }
         }

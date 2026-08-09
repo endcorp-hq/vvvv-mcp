@@ -195,7 +195,7 @@ public class PatchWriterService
                 }
             }
             var startY = Math.Max(_nextY, maxY + 30);
-            bounds = $"{DefaultX},{startY},65,19";
+            bounds = $"{DefaultX},{startY},{NodeSizer.NodeWidth(0, 1, nodeName)},{NodeSizer.HeightSingleLine}";
             _nextY = startY + NodeSpacingY;
         }
         else

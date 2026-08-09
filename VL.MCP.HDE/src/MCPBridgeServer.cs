@@ -318,6 +318,7 @@ internal static class BridgeVersion
                 ("GET", "/api/debug/mainform") => HandleMainFormExplore(),
 
                 // ── Debug ──
+                ("GET", "/api/debug/enum") => HandleEnumInspect(request),
                 ("GET", "/api/debug") => HandleDebug(),
                 ("GET", "/api/chat-state") => new
                 {
@@ -447,9 +448,28 @@ internal static class BridgeVersion
     }
 
     /// <summary>
-    /// Call EditorControl.ShowDocument on the UI thread. Returns true if successful.
-    /// Must be called from the UI thread OR via PostToUIThread.
+    /// Debug: enumerate all values of a flags enum from the loaded assemblies.
+    /// GET /api/debug/enum?type=VL.Core.SolutionUpdateKind
     /// </summary>
+    private object HandleEnumInspect(HttpListenerRequest request)
+    {
+        var typeName = request.QueryString["type"] ?? "VL.Core.SolutionUpdateKind";
+        try
+        {
+            var t = AppDomain.CurrentDomain.GetAssemblies()
+                .SelectMany(a => { try { return a.GetTypes(); } catch { return Array.Empty<Type>(); } })
+                .FirstOrDefault(x => x.IsEnum && (x.FullName == typeName || x.Name == typeName));
+            if (t is null) return new { error = $"Enum '{typeName}' not found in loaded assemblies" };
+            var values = Enum.GetNames(t).Select(n => new {
+                name = n,
+                value = (int)Enum.Parse(t, n),
+                hex = $"0x{(int)Enum.Parse(t, n):X}"
+            }).ToArray();
+            return new { typeName = t.FullName, assembly = t.Assembly.GetName().Name, isFlags = t.GetCustomAttributes(typeof(FlagsAttribute), false).Length > 0, values };
+        }
+        catch (Exception ex) { return new { error = ex.Message }; }
+    }
+
     private bool ShowDocumentOnUIThread(object session, object document)
     {
         var done = new ManualResetEventSlim(false);
@@ -664,7 +684,7 @@ internal static class BridgeVersion
                     BindingFlags.Public | BindingFlags.Instance,
                     null, new[] { targetDoc.GetType() }, null);
                 if (saveMethod is not null)
-                    PostToUIThread(() => saveMethod.Invoke(session, new[] { targetDoc }));
+                    PostToUIThreadAndWait(() => saveMethod.Invoke(session, new[] { targetDoc }));
             }
 
             // Close: CloseDocument(uint id, bool showDialogIfChanged)
@@ -692,7 +712,15 @@ internal static class BridgeVersion
         var filePath = JsonDocument.Parse(body).RootElement.GetProperty("filePath").GetString();
         if (string.IsNullOrEmpty(filePath))
             return new { success = false, error = "filePath required" };
+        return SaveDocumentByPath(filePath);
+    }
 
+    /// <summary>
+    /// Save a specific open document to disk by its file path.
+    /// Blocks until vvvv has finished writing the file (synchronous UI-thread dispatch).
+    /// </summary>
+    private object SaveDocumentByPath(string filePath)
+    {
         try
         {
             var session = GetSession();
@@ -716,19 +744,18 @@ internal static class BridgeVersion
             }
 
             if (targetDoc is null)
-                return new { success = false, error = $"Document not found: {filePath}" };
+                return new { success = false, error = $"Document not found in session: {filePath}" };
 
             var saveMethod = session.GetType().GetMethod("Save",
                 BindingFlags.Public | BindingFlags.Instance,
                 null, new[] { targetDoc.GetType() }, null);
 
-            if (saveMethod is not null)
-            {
-                PostToUIThread(() => saveMethod.Invoke(session, new[] { targetDoc }));
-                return new { success = true, filePath, saved = true };
-            }
+            if (saveMethod is null)
+                return new { success = false, error = "Save method not found on VLSession" };
 
-            return new { success = false, error = "Save method not found" };
+            // Block until the UI thread has finished writing the file.
+            PostToUIThreadAndWait(() => saveMethod.Invoke(session, new[] { targetDoc }));
+            return new { success = true, filePath, saved = true };
         }
         catch (Exception ex)
         {
@@ -746,13 +773,12 @@ internal static class BridgeVersion
 
             var method = session.GetType().GetMethod("SaveAllDocuments",
                 BindingFlags.Public | BindingFlags.Instance);
-            if (method is not null)
-            {
-                PostToUIThread(() => method.Invoke(session, Array.Empty<object>()));
-                return new { success = true, message = "SaveAllDocuments called" };
-            }
+            if (method is null)
+                return new { success = false, error = "SaveAllDocuments not found" };
 
-            return new { success = false, error = "SaveAllDocuments not found" };
+            // Block until vvvv has finished writing all documents.
+            PostToUIThreadAndWait(() => method.Invoke(session, Array.Empty<object>()));
+            return new { success = true, message = "SaveAllDocuments called" };
         }
         catch (Exception ex)
         {
@@ -1310,6 +1336,35 @@ internal static class BridgeVersion
         }
     }
 
+    /// <summary>
+    /// Marshal <paramref name="action"/> to the vvvv UI thread and BLOCK the calling thread
+    /// until it completes (or the timeout expires).  Safe to call from thread-pool threads
+    /// (HTTP handlers). Do NOT call from the UI thread itself — that would deadlock.
+    /// </summary>
+    private void PostToUIThreadAndWait(Action action, int timeoutMs = 10_000)
+    {
+        var syncCtx = _nodeContext?.AppHost.SynchronizationContext;
+        if (syncCtx is not null)
+        {
+            Exception? caughtEx = null;
+            var mre = new System.Threading.ManualResetEventSlim(false);
+            syncCtx.Post(_ =>
+            {
+                try   { action(); }
+                catch (Exception ex) { caughtEx = ex; }
+                finally { mre.Set(); }
+            }, null);
+            mre.Wait(timeoutMs);
+            if (caughtEx is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(caughtEx).Throw();
+        }
+        else
+        {
+            // No sync context — just run inline (dev/fallback path).
+            action();
+        }
+    }
+
     private static string ReadBody(HttpListenerRequest request)
     {
         using var reader = new StreamReader(request.InputStream, request.ContentEncoding);
@@ -1604,8 +1659,7 @@ internal static class BridgeVersion
     private object HandleSaveDocumentDirect(string filePath)
     {
         if (filePath.Equals("all", StringComparison.OrdinalIgnoreCase)) return HandleSaveAll();
-        // TODO: add HandleSaveDocument(string filePath) overload in next iteration
-        return new { success = false, error = "Use save_document_in_vvvv via the REST API for now" };
+        return SaveDocumentByPath(filePath);
     }
     private object HandleCloseDocument(string filePath, bool save)
     {

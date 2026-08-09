@@ -46,7 +46,20 @@ Bridge (VL.MCP.HDE/src):
 
 ## Ground-truth rules learned the hard way
 
-- Node XML `Bounds` height is ALWAYS 19 (header only); width from name + visible pin rows.
+- Node XML `Bounds` height: **19** for single-line nodes; **26** for two-line nodes (record/class
+  method operations that show a type-name subtitle below the op name — detected by `IsState=true`
+  on any input or output pin).
+- Node XML `Bounds` width = `max(pin_width, text_width + 12)` where:
+  - `pin_width = 5 + 20*(n−1)`, `n = max(1, max(effIn, effOut))` — counts non-hidden,
+    non-state, non-optional-unlinked input and output pins
+  - `text_width` = Lucida Sans Unicode font measurement (7px in vvvv canvas units → 11px in
+    GDI+ pixel units). Strip variant suffixes like " (Successive)" before measuring.
+  - For two-line nodes also include `subtitle_text_width + 12` in the max, measuring the last
+    segment of the category (e.g. "BezierSegment") in the 5.5px/8px-GDI+ subtitle font.
+  - Calibrated against real patches: LFO=45 ✓, +=25 ✓, Cons=39 ✓, RGBA(Join)=65 ✓,
+    SwitchOutput=77 (~84 due to Skia vs lookup-table discrepancy), Split(ADSRSettings)=225 ✓.
+  - `NodeSizer.cs` implements this with a hardcoded per-character width table (measured from
+    Lucida Sans Unicode at 96 DPI) — no GDI+/Skia runtime dependency, DPI-scaling-safe.
 - vvvv serializes ALL pins; hidden ones get `IsHidden="true"`: `Node Context`, **state
   outputs** (hide unless operating on the instance), optional-unlinked pins. Pin-group base
   pins (`Child`) are hidden in symbol data but their INSTANCES are visible — never hide them.
@@ -63,6 +76,21 @@ Bridge (VL.MCP.HDE/src):
   `DevEnvHost.CurrentSolution` (NOT `SessionNodes.CurrentSolution` — active-canvas-scoped),
   `ReplaceDescendent` (close the generic) + `MakeCurrent(CommitToValue | UpdateUIAndRuntime)`.
   `AffectCompilation` does NOT commit pin values.
+- **Document reload (build_patch)**: `Document.ReloadAsync(bool)` returns `Task<Document>` — a NEW
+  immutable Document. The result must be captured and passed to `LivePinWriter.CommitDocument(newDoc)`,
+  which does `DevEnvHost.CurrentSolution → ReplaceDescendent(newDoc) → MakeCurrent(Default, canvas)`.
+  Without this step the new Document is never wired into the live solution and the editor shows the old
+  content until close+reopen. `SolutionUpdateKind.Default` (0xFF, `VL.Model` namespace, `VL.Core` assembly)
+  must be used — `UpdateUIAndRuntime` (0x11) skips `AffectCompilation` (0x08), so vvvv detects
+  model≠compiled mismatch on focus and reverts the canvas. The earlier "vanishing" bug was caused by
+  calling CommitDocument with the OLD doc AND using `UpdateUIAndRuntime`; the fix is `Task<Document>.Result`
+  + `SolutionUpdateKind.Default`.
+- **New patches not on disk**: vvvv creates new sketches in memory with a pre-determined file path but
+  does NOT write them to disk until the user presses Ctrl+S. `build_patch` detects this (file not found),
+  calls `SaveDocumentByPath` (bridge REST path; synchronous via `PostToUIThreadAndWait`), polls up to 2 s
+  for the file to appear, then loads it. This preserves the document ID so `ReloadAsync` matches. If the
+  bridge is down, falls back to `CreateDocument()` with a fresh ID — the editor cannot match it; tell
+  the user to save (Ctrl+S) first.
 
 ## Build & test
 

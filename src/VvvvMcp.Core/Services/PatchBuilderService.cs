@@ -109,6 +109,7 @@ public class PatchBuilderService
         // ── 1. Load or create the document ───────────────────────────────────
         XDocument doc;
         var created = false;
+        var savedFirst = false;  // bridge-saved an unsaved in-memory document before loading
         if (File.Exists(spec.FilePath))
         {
             doc = _writer.LoadDocument(spec.FilePath);
@@ -131,12 +132,24 @@ public class PatchBuilderService
             if (await _bridge.CheckAvailabilityAsync())
             {
                 var saveResult = await _bridge.SaveDocumentAsync(spec.FilePath);
-                if (saveResult?.Success == true && File.Exists(spec.FilePath))
-                    preSaved = true;
+                if (saveResult?.Success == true)
+                {
+                    // The save now runs synchronously on vvvv's UI thread
+                    // (PostToUIThreadAndWait in the bridge). The file should exist the
+                    // moment the HTTP response arrives.  Poll up to ~2 s as a belt-
+                    // and-suspenders guard against OS-level write buffering.
+                    for (var attempt = 0; attempt < 20 && !File.Exists(spec.FilePath); attempt++)
+                        await Task.Delay(100, ct);
+                    if (File.Exists(spec.FilePath))
+                        preSaved = true;
+                }
             }
 
             if (preSaved)
+            {
                 doc = _writer.LoadDocument(spec.FilePath);
+                savedFirst = true;
+            }
             else
             {
                 doc = _writer.CreateDocument();
@@ -453,6 +466,7 @@ public class PatchBuilderService
         {
             success = linkErrors.Count == 0,
             created,
+            savedFirst = savedFirst ? true : (bool?)null,
             filePath = spec.FilePath,
             nodes = spec.Nodes.Select(n =>
             {
@@ -680,50 +694,117 @@ public class PatchBuilderService
             }
         }
 
-        // vvvv node Bounds: height is ALWAYS 19 (header only — vvvv renders pin rows
-        // below it automatically). Width is computed from node name length and, for
-        // complex nodes with many visible pins, from the longest visible pin name.
-        // For layout spacing we still need the VISUAL height (header + pin rows)
-        // so stacked nodes don't overlap.
+        // Pre-compute which pins are linked per spec key so the sizing functions
+        // apply the same optional-pin hiding logic as the pin-writing step.
+        // Endpoints that are raw 22-char VL IDs (wiring into existing patches) are skipped.
+        var linkedPinsPerKey = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var link in spec.Links)
+        {
+            void TrackLinked(string endpoint)
+            {
+                var dot = endpoint.IndexOf('.');
+                if (dot <= 0 || dot >= endpoint.Length - 1) return;
+                var k = endpoint[..dot];
+                if (k.Length == 22) return; // raw existing-patch pin ID, not a spec key
+                var pin = endpoint[(dot + 1)..];
+                if (!linkedPinsPerKey.TryGetValue(k, out var s))
+                    linkedPinsPerKey[k] = s = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                s.Add(pin);
+            }
+            TrackLinked(link.From);
+            TrackLinked(link.To);
+        }
+
+        // Index explicit pin values per key: a pin with a value stays visible even when
+        // optional and unlinked (vvvv only hides optional pins that have no value AND no link).
+        var valuesPerKey = spec.Nodes
+            .Where(n => n.Values is { Count: > 0 })
+            .ToDictionary(n => n.Key, n => n.Values!, StringComparer.OrdinalIgnoreCase);
+
+        // A pin is "effectively visible" in the rendered node iff:
+        //   1. Not statically hidden in the registry
+        //   2. Not a state output (hidden by default — only show when operating on the instance)
+        //   3. Not an optional-unlinked-without-value pin (vvvv auto-hides these post-link)
+        //   4. [Heuristic] "SetXxx" toggle pins (SetTransformation, SetMaterial, …) are always
+        //      hidden in freshly placed vvvv nodes — they only need wiring when doing manual
+        //      update triggers. Same for "New Xxx" setter pins (e.g. "New Clock" on LFO).
+        //      This heuristic fires when IsOptional isn't yet populated by the live registry.
+        // This mirrors the post-link hide pass in BuildAsync so VisualHeightOf/WidthOf
+        // produce estimates that match what vvvv actually renders.
+        bool IsPinEffectivelyVisible(Models.NodePin p, ResolvedNode r,
+            HashSet<string>? linked, Dictionary<string, string>? values)
+        {
+            if (p.IsHidden) return false;
+            if (IsStateOutput(p, r)) return false;
+            if (p.IsOptional && !p.IsPinGroup)
+            {
+                var isLinked  = linked?.Contains(p.Name) ?? false;
+                var hasValue  = values?.ContainsKey(p.Name) ?? false;
+                if (!isLinked && !hasValue) return false;
+            }
+            // "SetXxx" update-trigger pins: always hidden until explicitly wired.
+            // "New Xxx" replacement-setter pins: same pattern (e.g. "New Clock" on LFO).
+            if (!p.IsPinGroup && !(linked?.Contains(p.Name) ?? false) && !(values?.ContainsKey(p.Name) ?? false))
+            {
+                if (p.Name.Length > 3
+                    && p.Name.StartsWith("Set", StringComparison.OrdinalIgnoreCase)
+                    && char.IsUpper(p.Name[3]))
+                    return false;
+                if (p.Name.Length > 4
+                    && p.Name.StartsWith("New ", StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
+        }
+
+        // Returns true when the node shows a two-line header (name + type subtitle).
+        // This happens for record/class-method operations that carry an explicit state
+        // instance pin (state=true on any input or output).
+        bool HasTwoLineHeader(ResolvedNode r) =>
+            r.Inputs.Any(p => p.IsState) || r.Outputs.Any(p => p.IsState);
+
+        // vvvv node Bounds: height is 19 for single-line nodes, 26 for two-line
+        // (record/class method nodes that show the type name as a subtitle below the op name).
+        // VisualHeightOf is also used as the per-row height when computing layout Y positions.
         int VisualHeightOf(string key)
         {
             if (!resolved.TryGetValue(key, out var r)) return 30; // pads
-            var visibleInputs = r.Inputs.Count(p => !p.IsHidden);
-            var visibleOutputs = r.Outputs.Count(p => !p.IsHidden);
-            return 19 + Math.Max(1, Math.Max(visibleInputs, visibleOutputs)) * 15;
+            return NodeSizer.NodeHeight(HasTwoLineHeader(r));
         }
 
-        // Node width calibrated against real vvvv patches:
-        //   + → 25,  Cons → 39,  LFO → 45,  Rotation → 54,
-        //   Box (Stride) → 165,  DirectionalLight → 185,  SceneWindow → 205
-        // Rules:
-        //   1. Short operators (1-2 chars): fixed 25px
-        //   2. Nodes with many visible pins (>8 total): longest input pin name drives width
-        //      (pin labels are shown on the node body): longestInputPin * 4 + 101
-        //   3. Standard nodes: name * 6 + padding (process=27, operation=15)
+        // Node width = max(pin_width, text_width + padding)
+        //   pin_width  = 5 + 20*(n−1)  where n = max(1, max(effIn, effOut))
+        //   text_width = Lucida Sans Unicode measured via GDI+, calibrated to vvvv canvas units
+        //   padding    = 12px (6px each side)
+        // Two-line nodes also include the subtitle (last segment of category) in the max().
+        // Reference data (all exact from real patches):
+        //   + → 25,  Cons → 39,  LFO → 45,  RGBA(Join) → 65,  SwitchOutput → 77
+        //   Split(ADSRSettings) → 225,  Split(BezierSegment) → 69,  Create(BezierKnot) → 55
         int WidthOf(string key)
         {
             if (!resolved.TryGetValue(key, out var r)) return 35; // pads
 
-            // Short operators: fixed minimal width
-            if (r.Name.Length <= 2) return 25;
+            linkedPinsPerKey.TryGetValue(key, out var linked);
+            valuesPerKey.TryGetValue(key, out var values);
+            var effIn  = r.Inputs.Count(p => IsPinEffectivelyVisible(p, r, linked, values));
+            var effOut = r.Outputs.Count(p => IsPinEffectivelyVisible(p, r, linked, values));
 
-            var visIn = r.Inputs.Count(p => !p.IsHidden);
-            var visOut = r.Outputs.Count(p => !p.IsHidden);
-            var totalVisible = visIn + visOut;
+            // Strip variant suffix " (Foo)" — vvvv renders "Damper (3D)" as "Damper" with
+            // the variant in a smaller secondary annotation; only the primary name drives width.
+            var displayName = r.Name;
+            var parenIdx = displayName.IndexOf(" (", StringComparison.Ordinal);
+            if (parenIdx > 0) displayName = displayName[..parenIdx];
 
-            // Complex nodes with many visible pins: pin-name-driven width
-            if (totalVisible > 8)
+            // Subtitle text for two-line nodes: last dot-segment of category
+            // e.g. "Math.BezierSegment" → subtitle "BezierSegment"
+            string? subtitle = null;
+            if (HasTwoLineHeader(r))
             {
-                var longestIn = r.Inputs.Where(p => !p.IsHidden)
-                    .Select(p => p.Name.Length).DefaultIfEmpty(0).Max();
-                return Math.Max(r.Name.Length * 6 + 30, longestIn * 4 + 101);
+                var dotIdx = r.Category.LastIndexOf('.');
+                if (dotIdx >= 0) subtitle = r.Category[(dotIdx + 1)..];
             }
 
-            // Standard nodes: name length + padding
-            bool isProcess = string.Equals(r.Kind, "Process", StringComparison.OrdinalIgnoreCase);
-            int padding = isProcess ? 27 : 15;
-            return Math.Max(35, r.Name.Length * 6 + padding);
+            return NodeSizer.NodeWidth(effIn, effOut, displayName, subtitle);
         }
 
         // vvvv dataflow is TOP-TO-BOTTOM (inputs on top, outputs on bottom).
@@ -751,7 +832,7 @@ public class PatchBuilderService
             var xPos = rowX.TryGetValue(d, out var cx) ? cx : 43;
             var isNode = resolved.ContainsKey(k);
             result[k] = isNode
-                ? $"{xPos},{rowY[d]},{WidthOf(k)},19"
+                ? $"{xPos},{rowY[d]},{WidthOf(k)},{VisualHeightOf(k)}"
                 : $"{xPos},{rowY[d]}";
             rowX[d] = xPos + WidthOf(k) + 30; // 30px horizontal gap between siblings
         }
