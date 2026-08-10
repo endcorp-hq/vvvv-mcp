@@ -301,11 +301,24 @@ public class PatchBuilderService
                 if (hidden)
                     pinEl.Add(new XAttribute("IsHidden", "true"));
 
-                // Pin default values
+                // Pin default values — skip values that equal the VL type-system default.
+                // Writing an explicit DefaultValue that matches the type default causes vvvv
+                // to render the pin enlarged (indicating user customisation) even though no
+                // meaningful change was made. Only persist genuinely non-default values.
                 string? pinValue = null;
                 var hasValue = n.Values is not null && n.Values.TryGetValue(pinName, out pinValue);
-                if (hasValue)
-                    pinEl.Add(new XAttribute("DefaultValue", pinValue));
+                if (hasValue && pinValue is not null)
+                {
+                    // Look up the pin's declared type from the resolved description.
+                    var pinType = r.Inputs
+                        .FirstOrDefault(d => d.Name.Equals(pinName, StringComparison.OrdinalIgnoreCase))?.Type
+                        ?? r.Outputs
+                        .FirstOrDefault(d => d.Name.Equals(pinName, StringComparison.OrdinalIgnoreCase))?.Type;
+                    if (!IsTypeDefault(pinType, pinValue))
+                        pinEl.Add(new XAttribute("DefaultValue", pinValue));
+                    else
+                        hasValue = false; // treat as no value: optional unlinked pins still get hidden
+                }
 
                 // Track optional + state-output pins: vvvv hides them when unlinked
                 if ((optional || stateOut) && !hidden)
@@ -367,6 +380,12 @@ public class PatchBuilderService
                 });
                 continue;
             }
+
+            // Guard: remove any pre-existing link whose target equals this input pin.
+            // vvvv input pins accept only one incoming connection. The XML parser tolerates
+            // duplicates but the runtime evaluates only the last one — remove stale links
+            // first so re-patching an existing canvas stays clean.
+            RemoveExistingLinksToPin(appPatch, toId);
 
             appPatch.Add(new XElement("Link",
                 new XAttribute("Id", VlIdGenerator.NewId()),
@@ -529,6 +548,60 @@ public class PatchBuilderService
         return errors.Where(e =>
             e.DocumentId is null ||
             e.DocumentId.Equals(docId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="value"/> equals the VL type-system default for
+    /// <paramref name="pinType"/>.  Writing an explicit DefaultValue that is equal to the
+    /// type default causes vvvv to render the pin enlarged (indicating user customisation)
+    /// even though no meaningful override was made.  Skip those to keep the patch clean.
+    /// </summary>
+    private static bool IsTypeDefault(string? pinType, string value)
+    {
+        if (string.IsNullOrEmpty(pinType)) return false;
+        var v = value.Trim();
+        return pinType switch
+        {
+            // Numeric types: type default is always 0 regardless of which node the pin is on.
+            "Float32" or "Single" => v is "0" or "0.0" or "0.00",
+            "Float64" or "Double" => v is "0" or "0.0" or "0.00",
+            "Integer32" or "Int32" => v is "0",
+            "Integer64" or "Int64" => v is "0",
+            // Vector types: type default is the zero vector.
+            "Vector2" => v is "0, 0" or "0,0",
+            "Vector3" => v is "0, 0, 0" or "0,0,0",
+            "Vector4" => v is "0, 0, 0, 0" or "0,0,0,0",
+            // Strings: empty string.
+            "String" => v is "",
+            // Boolean is intentionally excluded: pin-level defaults are node-specific
+            // (e.g. Enabled=true, Clear=true, Is Shadow Caster=true).  The VL type
+            // system default for Boolean IS false, but almost all boolean pins that
+            // matter in practice default to true.  Guessing wrong here would silently
+            // suppress intentional overrides, so we never filter Boolean values.
+            // For any other type an empty string means "no override"; never suppress
+            // explicitly set non-empty values for types we don't recognise.
+            _ => v is ""
+        };
+    }
+
+    /// <summary>
+    /// Removes any existing <c>&lt;Link&gt;</c> elements inside <paramref name="appPatch"/>
+    /// whose second pin ID (the target input) equals <paramref name="targetPinId"/>.
+    /// vvvv input pins accept only one incoming connection; the XML parser tolerates
+    /// duplicates but the runtime evaluates only the last one, causing confusing behaviour.
+    /// Pre-emptively clean up stale links when re-patching an existing canvas.
+    /// </summary>
+    private static void RemoveExistingLinksToPin(XElement appPatch, string targetPinId)
+    {
+        var stale = appPatch.Elements("Link")
+            .Where(l =>
+            {
+                var ids = l.Attribute("Ids")?.Value?.Split(',');
+                return ids is { Length: >= 2 } && ids[1].Trim() == targetPinId;
+            })
+            .ToList();
+        foreach (var l in stale)
+            l.Remove();
     }
 
     // ── Endpoint resolution ───────────────────────────────────────────────────

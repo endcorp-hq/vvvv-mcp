@@ -38,12 +38,15 @@ internal static class ServerInstructions
         "Unconnected pins keep their default (Material=default PBR, Color=white, Enabled=true). " +
         "Never insert * by 1 or + 0 as 'speed control' — LFO.Period IS the speed control. " +
         "Prefer the fewest nodes; the user can add tweaking nodes later.\n" +
-        "STRIDE: Minimal scene = LFO → Rotation → Box (category Stride.Models) + ColorMaterial → " +
-        "RootScene → SceneWindow. RootScene [Stride.Scene] is MANDATORY: it converts Entity → " +
-        "SceneInstance; without it SceneWindow.Input has a type error. " +
-        "For time-based rotation use 'Rotation (Successive) [3D.Transform]' (process node, " +
-        "values {\"Angular Delta\":\"0, 0.01, 0\"} for Y-axis). " +
-        "For one-shot rotation use 'Rotation [3D.Matrix]' (Pitch/Yaw/Roll in cycles 0-1=full turn). " +
+        "STRIDE: Minimal scene chain (in order): entities → RootScene [Stride] → SceneWindow [Stride]. " +
+        "RootScene is ALWAYS REQUIRED between any entity (Box, Sphere, …) and SceneWindow — it converts " +
+        "Entity → SceneInstance; omitting it gives a type error on SceneWindow.Input. " +
+        "Wire: Box.Entity → RootScene.Child, RootScene.Output → SceneWindow.Input. " +
+        "ANGLE UNITS — two systems: " +
+        "'3D.Transform' nodes (Rotate, Rotation (Successive), TransformSRT) take angles in CYCLES (0..1 = full turn) — wire LFO.Phase directly. " +
+        "'3D.Matrix' nodes (RotationX/Y/Z, Rotation (Vector3)) take angles in RADIANS — multiply LFO.Phase by TwoPI first. " +
+        "For continuous rotation prefer 'Rotation (Successive) [3D.Transform]' with values {\"Angular Delta\":\"0, 0, 0.003\"} (Z-axis, ~1 rpm). No LFO needed. " +
+        "For LFO-driven one-shot rotation use 'Rotate [3D.Transform]' (Rotation:Vector3 in cycles) — NOT Rotation[3D.Matrix]. " +
         "Read vl-common-graphs for exact Stride pin names before building any Stride scene.\n" +
         "KNOWLEDGE (read once, only when the task needs it): vl-quickref=orientation; " +
         "vl-common-graphs=pin-level patterns (Stride scene, Skia, channels, TextureFX, Fuse); " +

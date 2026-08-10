@@ -56,7 +56,9 @@ public class NodeResolutionService
         {
             try
             {
-                var live = await _bridge.LookupLiveNodeAsync(name, category);
+                // Always search with includeHidden=true: when building a patch the user
+                // explicitly named the node — it must be found regardless of visibility tier.
+                var live = await _bridge.LookupLiveNodeAsync(name, category, includeHidden: true);
                 if (live is not null && live.Found && live.Nodes.Count > 0)
                 {
                     var node = PickBest(live.Nodes, category, package);

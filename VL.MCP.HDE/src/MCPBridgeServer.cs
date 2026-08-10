@@ -997,7 +997,9 @@ internal static class BridgeVersion
                 }
 
                 if (string.IsNullOrEmpty(name)) continue;
-                results.Add(new { name, result = _nodeCatalog.Lookup(name, category, includeHidden: false) });
+                // Use includeHidden=true: batch lookup is always by explicit node name,
+                // so find the node regardless of visibility tier.
+                results.Add(new { name, result = _nodeCatalog.Lookup(name, category, includeHidden: true) });
             }
 
             return results;
@@ -1705,8 +1707,79 @@ internal static class BridgeVersion
     }
     private object HandleCloseDocument(string filePath, bool save)
     {
-        // TODO: add HandleCloseDocument(string filePath, bool save) overload in next iteration
-        return new { success = false, error = "Use close_document_in_vvvv via the REST API for now" };
+        if (string.IsNullOrEmpty(filePath))
+            return new { success = false, error = "filePath required" };
+        try
+        {
+            var session = GetSession();
+            if (session is null) return new { success = false, error = "Session not available" };
+            var solution = session.GetType().GetProperty("CurrentSolution")?.GetValue(session);
+            if (solution is null) return new { success = false, error = "No solution" };
+            var docsEnum = solution.GetType().GetProperty("Documents")?.GetValue(solution) as IEnumerable;
+            if (docsEnum is null) return new { success = false, error = "No documents" };
+
+            object? targetDoc = null;
+            uint docId = 0;
+            foreach (var d in docsEnum)
+            {
+                var fp2 = d.GetType().GetProperty("FilePath")?.GetValue(d)?.ToString();
+                if (!string.Equals(fp2, filePath, StringComparison.OrdinalIgnoreCase)) continue;
+                targetDoc = d;
+                foreach (var prop in d.GetType().GetProperties().Where(p => p.Name == "Identity"))
+                {
+                    try
+                    {
+                        var identity = prop.GetValue(d);
+                        if (identity is null) continue;
+                        if (identity is uint u) { docId = u; break; }
+                        var valProp = identity.GetType().GetProperty("Value");
+                        if (valProp is not null)
+                        {
+                            var val = valProp.GetValue(identity);
+                            if (val is uint uv) { docId = uv; break; }
+                            if (val is int iv) { docId = (uint)iv; break; }
+                        }
+                        var idProp = identity.GetType().GetProperty("Id");
+                        if (idProp is not null)
+                        {
+                            var val = idProp.GetValue(identity);
+                            if (val is uint uv2) { docId = uv2; break; }
+                        }
+                        foreach (var field in identity.GetType().GetFields(
+                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                        {
+                            if (field.GetValue(identity) is uint uf) { docId = uf; break; }
+                        }
+                        if (docId > 0) break;
+                        if (uint.TryParse(identity.ToString(), out var parsed)) { docId = parsed; break; }
+                    }
+                    catch { continue; }
+                }
+                break;
+            }
+
+            if (targetDoc is null) return new { success = false, error = $"Document not found: {filePath}" };
+
+            if (save)
+            {
+                var saveMethod = session.GetType().GetMethod("Save",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    null, new[] { targetDoc.GetType() }, null);
+                if (saveMethod is not null)
+                    PostToUIThreadAndWait(() => saveMethod.Invoke(session, new[] { targetDoc }));
+            }
+
+            var closeMethod = session.GetType().GetMethod("CloseDocument",
+                BindingFlags.Public | BindingFlags.Instance,
+                null, new[] { typeof(uint), typeof(bool) }, null);
+            if (closeMethod is not null && docId > 0)
+            {
+                PostToUIThread(() => closeMethod.Invoke(session, new object[] { docId, false }));
+                return new { success = true, filePath, closed = true, docId };
+            }
+            return new { success = false, error = $"CloseDocument: docId={docId}, closeMethod found={closeMethod is not null}" };
+        }
+        catch (Exception ex) { return new { success = false, error = ex.Message }; }
     }
     private object HandleReloadDirect(string filePath)
     {

@@ -83,11 +83,13 @@ public class NodeCatalogTools
         Use before wiring when unsure about pin names. Falls back gracefully with suggestions when not found.
         NOTE: If you already have the nodes you need from search_nodes_live with includePins=true, you don't need this tool.
         For looking up multiple nodes at once, prefer batch_lookup_nodes_live.
+        Searches across ALL visibility levels by default (advanced, experimental, obsolete) because when you know
+        a node's name you want to find it regardless of tier. Pass includeHidden=false to restrict to hi-level only.
         """)]
     public async Task<object> GetNodeDetailsLive(
         [Description("Exact node name (e.g. 'TransformSRT', 'Box', 'LFO')")] string name,
         [Description("Optional category hint to disambiguate (e.g. 'Stride.Models')")] string? category = null,
-        [Description("Include advanced/experimental/obsolete nodes (default false — only hi-level nodes)")] bool includeHidden = false)
+        [Description("Search across all visibility levels including advanced/experimental/obsolete (default true — finds nodes the user explicitly names regardless of tier)")] bool includeHidden = true)
     {
         if (!await _bridge.CheckAvailabilityAsync())
             return new { error = "Bridge not connected — use get_node_details (offline catalog) instead." };

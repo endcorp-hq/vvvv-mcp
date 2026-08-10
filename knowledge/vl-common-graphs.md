@@ -12,6 +12,32 @@ Node notation: `Name [Category]`. Link notation: `A.Output → B.Input`.
 
 ## Stride 3D
 
+### Angle units — CRITICAL
+vvvv has **two rotation systems** with different angle conventions:
+- **`3D.Transform` category** — high-level, vvvv-native. Angles are in **cycles (0..1 = full turn)**.
+  Examples: `Rotate`, `Rotation (Successive)`, `TransformSRT`, `TransformR`.
+  LFO.Phase outputs 0..1 → wire directly to these nodes. **Never multiply by 2π or τ.**
+- **`3D.Matrix` category** — low-level Stride matrix math. Angles are in **radians**.
+  Examples: `RotationX`, `RotationY`, `RotationZ (Angle)`, `Rotation (Vector3) (Pitch Yaw Roll)`.
+  Use `TwoPI [Primitive.Float32]` × LFO.Phase when you must use these nodes.
+
+**Preferred pattern for continuous rotation** — use `Rotation (Successive) [3D.Transform]` with
+`Angular Delta` set to a small cycle value (e.g. `"0.003, 0, 0"` ≈ 1 rpm around X axis).
+No LFO node is needed:
+```
+Rotation (Successive) [3D.Transform].Result → Box.Transformation
+  values: {"Angular Delta":"0.003, 0, 0"}  ← Z-axis: "0, 0, 0.003"
+```
+
+**LFO-driven rotation (if an exact phase is needed)** — use `Rotate [3D.Transform]` which
+takes a Vector3 in **cycles**. Wire LFO.Phase directly to the axis Z of a `Vector (Join)`:
+```
+LFO [Animation].Phase → Vector (Join) [3D.Vector3].Z
+Vector (Join).Output → Rotate [3D.Transform].Rotation
+Rotate.Output → Box.Transformation
+```
+Do NOT use `Rotation (Vector3) [3D.Matrix]` (radians) with LFO unless you multiply by TwoPI.
+
 ### P1. Basic 3D scene (52 help patches contain all 4 core nodes)
 ```
 RootScene [Stride]        .Output → SceneWindow [Stride].Input
@@ -26,13 +52,14 @@ Minimal example: VL.Addons.Stride help "Reference WireBox.vl".
 Minimal rotating box (5 nodes, 5 links):
 ```
 Rotation (Successive) [3D.Transform]  .Result → Box [Stride.Models].Transformation
-  values: {"Angular Delta":"0.01, 0, 0"}     ← X-axis rotation, ~0.6 rpm
+  values: {"Angular Delta":"0.01, 0, 0"}     ← X-axis rotation ~0.6 rpm; use "0,0,0.01" for Z
 Box.Entity → RootScene [Stride].Child
 DirectionalLight [Stride.Lights].Entity → RootScene.Child
 RootScene.Output → SceneWindow [Stride].Input
 ```
 No LFO, no multiply, no material node needed — Rotation (Successive) accumulates
 internally, Box has a default PBR material, SceneWindow has Enable Default Camera.
+Angular Delta is in **cycles** (0..1 per frame). 0.01 cycles/frame × 60 fps ≈ 0.6 rpm.
 
 ### P2. PBR material with texture maps
 ```

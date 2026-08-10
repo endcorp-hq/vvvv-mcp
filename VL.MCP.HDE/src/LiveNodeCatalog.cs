@@ -799,6 +799,29 @@ internal class LiveNodeCatalog
         return sessionType?.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
     }
 
+    /// <summary>
+    /// Returns true when <paramref name="term"/> appears in <paramref name="text"/> starting
+    /// at a word boundary: the very beginning, or after a space / '.' / '(' / ')' / '_' / '-'.
+    /// This prevents short acronyms (e.g. "lfo") from matching mid-word substrings like
+    /// "se<b>lfo</b>rParentDefinition", while still matching "Animation.<b>LFO</b>" correctly.
+    /// Comparison is case-insensitive (both strings should already be lower-cased by the caller).
+    /// </summary>
+    private static bool StartsAtWordBoundary(string text, string term)
+    {
+        if (term.Length == 0) return false;
+        var idx = text.IndexOf(term, StringComparison.Ordinal);
+        while (idx >= 0)
+        {
+            if (idx == 0 || IsBoundaryChar(text[idx - 1]))
+                return true;
+            idx = text.IndexOf(term, idx + 1, StringComparison.Ordinal);
+        }
+        return false;
+    }
+
+    private static bool IsBoundaryChar(char c) =>
+        c is ' ' or '.' or '(' or ')' or '_' or '-' or '/';
+
     // ── Query API (called from HTTP handler threads) ──────────────────────────
 
     public object Search(string? query, string? category, int limit, bool includePins, bool includeHidden = false)
@@ -827,16 +850,33 @@ internal class LiveNodeCatalog
             {
                 var nameL = n.Name.ToLowerInvariant();
                 var fullL = n.FullName.ToLowerInvariant();
-                var catL = n.Category.ToLowerInvariant();
+                var catL  = n.Category.ToLowerInvariant();
                 double score = 0;
+                int termsMatched = 0;
+
                 foreach (var term in terms)
                 {
-                    if (nameL == term) score += 100;
-                    else if (nameL.StartsWith(term)) score += 50;
-                    else if (nameL.Contains(term)) score += 25;
-                    if (fullL.Contains(term)) score += 15;
-                    if (catL.Contains(term)) score += 8;
+                    double termScore = 0;
+                    if (nameL == term)
+                        termScore = 100;
+                    else if (nameL.StartsWith(term, StringComparison.Ordinal))
+                        termScore = 50;
+                    else if (StartsAtWordBoundary(nameL, term))
+                        termScore = 25;
+
+                    // Full-name and category checks: word-boundary only to suppress
+                    // false positives (e.g. "lfo" matching "SelfOrParentDefinition").
+                    if (StartsAtWordBoundary(fullL, term)) termScore = Math.Max(termScore, 15);
+                    if (StartsAtWordBoundary(catL,  term)) termScore = Math.Max(termScore, 8);
+
+                    if (termScore > 0) { score += termScore; termsMatched++; }
                 }
+
+                // For multi-term queries, penalise nodes where fewer than all terms match
+                // (prefers results that satisfy the whole query over partial matches).
+                if (terms.Length > 1 && termsMatched < terms.Length)
+                    score *= (double)termsMatched / terms.Length;
+
                 // Mild demotion for synthesized accessor nodes (property/field getters/setters)
                 // so that semantic nodes rank above them when names collide — but they still appear.
                 if (n.IsAccessor) score *= 0.7;

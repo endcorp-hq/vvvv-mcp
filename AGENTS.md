@@ -98,6 +98,26 @@ Bridge (VL.MCP.HDE/src):
   for the file to appear, then loads it. This preserves the document ID so `ReloadAsync` matches. If the
   bridge is down, falls back to `CreateDocument()` with a fresh ID — the editor cannot match it; tell
   the user to save (Ctrl+S) first.
+- **Angle convention**: vvvv has TWO rotation systems with different units. `3D.Transform` category
+  nodes (`Rotate`, `Rotation (Successive)`, `TransformSRT`, `TransformR`) use **cycles (0..1 = full
+  360° turn)**. `3D.Matrix` category nodes (`RotationX/Y/Z`, `Rotation (Vector3)`) use **radians**.
+  LFO.Phase outputs 0..1 cycles — wire directly to `3D.Transform` nodes; multiply by
+  `TwoPI [Primitive.Float32]` only when using `3D.Matrix` nodes. Preferred idiom for continuous
+  rotation: `Rotation (Successive) [3D.Transform]` with `Angular Delta` in cycles (e.g.
+  `"0.003, 0, 0"` ≈ 1 rpm around X; `"0, 0, 0.003"` for Z). No LFO needed.
+- **Pin default suppression**: `build_patch` automatically skips writing `DefaultValue` when the
+  provided value equals the VL type-system default (Float32=0, Boolean=false, Integer32=0,
+  Vector2=(0,0), Vector3=(0,0,0)). Setting these explicitly causes vvvv to render the pin enlarged
+  ("modified" indicator) even though nothing changed. Only non-default values are written.
+- **build_patch error recovery**: When a `build_patch` call results in compile errors or the wrong
+  graph, do NOT create a new file. Instead: (1) use `remove_node` to delete the wrong nodes from the
+  same file (it automatically removes all connected links), (2) re-run `build_patch` on the same file
+  with only the corrected nodes and links. Staying in the same file preserves the document ID so
+  `ReloadAsync` picks up the changes. `remove_node` accepts the node `id` returned in build_patch's
+  result or from `read_patch`.
+- **Duplicate link guard**: `build_patch` automatically removes any pre-existing link to an input pin
+  before creating a new one. This prevents stale connections when re-patching an existing canvas and
+  mirrors vvvv's own UI behaviour (connecting to a pin that already has a link replaces it).
 
 ## Build & test
 
@@ -152,6 +172,18 @@ If the bridge was loaded as binary (lib/net8.0 dll), a vvvv restart is needed af
   overrides; type-system defaults (Float32=0, Boolean=false) are not in the metadata.
 - **Batch node lookup** (`POST /api/nodes/batch-lookup`): accepts `[{name, category?}]` array,
   returns `[{name, result:{found, matchCount, nodes, suggestions}}]` for each input.
+  Always uses `includeHidden=true` — batch/explicit lookup finds nodes at any visibility tier.
+- **Exact lookup always finds any visibility tier**: `get_node_details_live` defaults to
+  `includeHidden=true`. `NodeResolutionService.ResolveAsync` also passes `includeHidden=true`.
+  When a user names a specific node, it must be found regardless of `advanced`/`experimental` etc.
+- **Advanced/experimental nodes require explicit visibility in search**: `search_nodes_live`
+  defaults to `visibility='default'` (hi-level only). Nodes like `Cast` (advanced) or
+  `Create (BezierKnot - Advanced)` need `visibility='advanced'` or `visibility='all'` in search,
+  OR use `get_node_details_live`/`batch_lookup_nodes_live` which always search all tiers.
+- **Live search uses word-boundary matching**: `StartsAtWordBoundary` in `LiveNodeCatalog`
+  prevents acronym false-positives (e.g. "LFO" no longer matches "Se**lfo**rParentDefinition").
+  Scores only when the term starts at index 0, or after ' '/'.'/'('/')' /'_'/'-' in the text.
+  Multi-term queries (e.g. "Create BezierKnot") penalise partial matches proportionally.
 
 ## Licensing
 
