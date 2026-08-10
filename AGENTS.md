@@ -46,6 +46,13 @@ Bridge (VL.MCP.HDE/src):
 
 ## Ground-truth rules learned the hard way
 
+- **`build_patch` auto-layout** (`ComputeLayout` in `PatchBuilderService.cs`): bottom-up Sugiyama-
+  style layout. Sources (depth=0) at top, sinks (depth=max) at bottom. Y rows spaced by nodeHeight
+  + 20px gap (≈39px top-to-top for standard nodes). X positions determined by processing deepest
+  layers first; each node's preferred center X = average of `(successor.left + 5 + 20*pinIndex)`
+  over placed successors. Nodes within a layer sorted by preferred X then packed left-to-right
+  without overlap. StartX=43, StartY=40. ColGap=20. Pads get type-specific 4-value bounds
+  (Float32/Int=35×15, Vector3=85×15, Vector2=65×15, RGBA=65×15, Boolean=35×35, String=150×20).
 - Node XML `Bounds` height: **19** for single-line nodes; **26** for two-line nodes (record/class
   method operations that show a type-name subtitle below the op name — detected by `IsState=true`
   on any input or output pin).

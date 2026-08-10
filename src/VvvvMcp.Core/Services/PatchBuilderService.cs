@@ -667,7 +667,7 @@ public class PatchBuilderService
     private Dictionary<string, string> ComputeLayout(BuildSpec spec, Dictionary<string, ResolvedNode> resolved)
     {
         var result = new Dictionary<string, string>();
-        var explicitBounds = new HashSet<string>();
+        var explicitBounds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var n in spec.Nodes.Where(n => n.Bounds is not null))
         {
@@ -768,7 +768,7 @@ public class PatchBuilderService
         // VisualHeightOf is also used as the per-row height when computing layout Y positions.
         int VisualHeightOf(string key)
         {
-            if (!resolved.TryGetValue(key, out var r)) return 30; // pads
+            if (!resolved.TryGetValue(key, out var r)) return 15; // pads
             return NodeSizer.NodeHeight(HasTwoLineHeader(r));
         }
 
@@ -807,34 +807,138 @@ public class PatchBuilderService
             return NodeSizer.NodeWidth(effIn, effOut, displayName, subtitle);
         }
 
-        // vvvv dataflow is TOP-TO-BOTTOM (inputs on top, outputs on bottom).
-        // Layout: rows by depth (Y increases), nodes at same depth stack horizontally (X).
-        var maxDepth = keys.Count > 0 ? keys.Max(k => depth[k]) : 0;
+        // ── Y positions: rows by topological depth, top=sources, bottom=sinks ──
+        // GapY = gap between the bottom edge of one row and the top edge of the next.
+        const int GapY   = 20;
+        const int StartY = 40;
 
-        // Row Y positions from cumulative visual heights per depth level
+        var maxDepth = keys.Count > 0 ? keys.Max(k => depth[k]) : 0;
         var rowY = new int[maxDepth + 1];
-        var y = 40; // starting Y (top of canvas, below any title comments)
-        for (var d = 0; d <= maxDepth; d++)
         {
-            rowY[d] = y;
-            var rowHeight = keys.Where(k => depth[k] == d && !explicitBounds.Contains(k))
-                .Select(VisualHeightOf).DefaultIfEmpty(34).Max();
-            y += rowHeight + 30; // 30px vertical gap between depth rows
+            int y = StartY;
+            for (int d = 0; d <= maxDepth; d++)
+            {
+                rowY[d] = y;
+                var rowHeight = keys.Where(k => depth[k] == d && !explicitBounds.Contains(k))
+                    .Select(VisualHeightOf).DefaultIfEmpty(19).Max();
+                y += rowHeight + GapY;
+            }
         }
 
-        // Place nodes per row: stack horizontally within each depth level.
-        // Primary X = 43 (left-aligned like real patches); parallel branches offset right.
-        var rowX = new Dictionary<int, int>();
-        foreach (var k in keys.OrderBy(k => depth[k]).ThenBy(k => k, StringComparer.Ordinal))
+        // ── X positions: bottom-up placement with pin-aware preferred positioning ──
+        // Process from deepest layer (sinks) to shallowest (sources).
+        // For each node P that feeds target node N at N's i-th visible input pin:
+        //   preferred center X of P  =  N.left + 5 + 20*i
+        //   (pins are evenly spaced: first at +5, subsequent at +20 each)
+        // Nodes within a layer are sorted by preferred center X so that predecessors
+        // feeding earlier (leftward) pins of the same node come first.
+        const int ColGap = 20;   // horizontal gap between adjacent nodes in the same layer
+        const int StartX = 43;   // left-most X coordinate (matches vvvv's default canvas origin)
+
+        // Pre-compute widths (pads use type-specific defaults)
+        var padSpecByKey = spec.Pads.ToDictionary(p => p.Key, p => p, StringComparer.OrdinalIgnoreCase);
+        int PadWidth(string key) => padSpecByKey.TryGetValue(key, out var ps) ? ps.Type switch
         {
-            if (explicitBounds.Contains(k)) continue;
-            var d = depth[k];
-            var xPos = rowX.TryGetValue(d, out var cx) ? cx : 43;
-            var isNode = resolved.ContainsKey(k);
-            result[k] = isNode
-                ? $"{xPos},{rowY[d]},{WidthOf(k)},{VisualHeightOf(k)}"
-                : $"{xPos},{rowY[d]}";
-            rowX[d] = xPos + WidthOf(k) + 30; // 30px horizontal gap between siblings
+            "Boolean" => 35,
+            "String" => 150,
+            "Vector2" => 65,
+            "Vector3" => 85,
+            "Vector4" => 105,
+            "RGBA" or "RGB" or "HSV" or "HSL" => 65,
+            "Matrix" => 85,
+            _ => 35  // Float32, Integer32, etc.
+        } : 35;
+        int PadHeight(string key) => padSpecByKey.TryGetValue(key, out var ps) && ps.Type == "Boolean" ? 35 : 15;
+
+        var widthOf = keys.ToDictionary(k => k, k => resolved.ContainsKey(k) ? WidthOf(k) : PadWidth(k));
+
+        // Build link metadata: for each source key, the set of (targetKey, pinIndex) pairs.
+        // pinIndex = the 0-based index of the target pin among that node's *visible* input pins.
+        var linkMeta = keys.ToDictionary(k => k, _ => new List<(string toKey, int pinIdx)>());
+        foreach (var link in spec.Links)
+        {
+            var fromKey = link.From.Split('.')[0];
+            var toKey   = link.To.Split('.')[0];
+            // Skip raw 22-char VL IDs (wiring into pre-existing patch nodes)
+            if (!keys.Contains(fromKey) || !keys.Contains(toKey)) continue;
+            if (fromKey.Length >= 22 || toKey.Length >= 22) continue;
+
+            // Determine pin index in target node's visible input list
+            int pinIdx = 0;
+            var dot = link.To.IndexOf('.');
+            if (dot > 0 && resolved.TryGetValue(toKey, out var rTo))
+            {
+                var toPinName = link.To[(dot + 1)..];
+                linkedPinsPerKey.TryGetValue(toKey, out var toLinked);
+                valuesPerKey.TryGetValue(toKey, out var toValues);
+                var visInputs = rTo.Inputs
+                    .Where(p => IsPinEffectivelyVisible(p, rTo, toLinked, toValues))
+                    .ToList();
+                var idx = visInputs.FindIndex(p =>
+                    p.Name.Equals(toPinName, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0) pinIdx = idx;
+            }
+
+            // Deduplicate (same from→to pair may appear in multiple links in edge cases)
+            if (!linkMeta[fromKey].Any(m => m.toKey == toKey && m.pinIdx == pinIdx))
+                linkMeta[fromKey].Add((toKey, pinIdx));
+        }
+
+        // Assign X positions, deepest layer first
+        var xLeft = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        var autoKeys   = keys.Where(k => !explicitBounds.Contains(k)).ToList();
+        var byDepthAsc = autoKeys
+            .GroupBy(k => depth[k])
+            .OrderByDescending(g => g.Key); // deepest (sinks) first
+
+        foreach (var grp in byDepthAsc)
+        {
+            var layer = grp.ToList();
+
+            // Preferred center X for each node = average pin-X of already-placed successors.
+            // pin-X of the j-th visible input on node N = N.left + 5 + 20*j
+            var prefCenter = new Dictionary<string, double>();
+            foreach (var k in layer)
+            {
+                var placed = linkMeta[k].Where(m => xLeft.ContainsKey(m.toKey)).ToList();
+                if (placed.Count > 0)
+                {
+                    var sum = placed.Sum(m => (double)(xLeft[m.toKey] + 5 + 20 * m.pinIdx));
+                    prefCenter[k] = sum / placed.Count;
+                }
+                else
+                {
+                    // No placed successors: default to left-aligned start position
+                    prefCenter[k] = StartX + widthOf[k] / 2.0;
+                }
+            }
+
+            // Sort by preferred center X (ascending = leftmost connection first)
+            layer.Sort((a, b) => prefCenter[a].CompareTo(prefCenter[b]));
+
+            // Pack left-to-right, never moving a node left of its preferred position
+            // (so nodes stay near their intended successors rather than being swept far right).
+            int prevRight = StartX - ColGap;
+            foreach (var k in layer)
+            {
+                var w           = widthOf[k];
+                var wantedLeft  = (int)Math.Round(prefCenter[k] - w / 2.0);
+                var actualLeft  = Math.Max(prevRight + ColGap, Math.Max(StartX, wantedLeft));
+                xLeft[k]        = actualLeft;
+                prevRight       = actualLeft + w;
+            }
+        }
+
+        // ── Emit bounds strings ───────────────────────────────────────────────
+        foreach (var k in autoKeys)
+        {
+            var x = xLeft.TryGetValue(k, out var xl) ? xl : StartX;
+            var y = rowY[depth[k]];
+            var w = widthOf[k];
+            result[k] = resolved.ContainsKey(k)
+                ? $"{x},{y},{w},{VisualHeightOf(k)}"
+                : $"{x},{y},{w},{PadHeight(k)}";  // pads: 4-value bounds with type-appropriate size
         }
 
         return result;
