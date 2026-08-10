@@ -127,6 +127,31 @@ If the bridge was loaded as binary (lib/net8.0 dll), a vvvv restart is needed af
   not git-tracked, never redistribute the packs).
 - `VVVVNodeAnalyzer/` — offline catalog builder (vvvv_nodes_mcp.json). Known limits: misses
   VL-defined nodes and C# nodes in package DLLs; live registry is the better source.
+  The catalog node types `Method`, `Getter`, `Setter` are C# class member nodes — only usable
+  when writing custom C# node bodies (not for general patching). `search_nodes` filters these
+  by default (`includeMethodNodes=false`). Node visibility (`advanced`/`experimental`/`obsolete`/
+  `internal`) is inferred from category path segments or parenthesized version qualifiers like
+  `"Cast (Advanced)"` / `"2D.Obsolete.GridPoints"` — the `Aspects` field is not in the JSON yet.
+
+## Node catalog — visibility and tool usage
+
+- **4-level visibility** (matches vvvv node browser):
+  - `default` — hi-level nodes, shown by default — what `search_nodes_live` returns normally.
+  - `advanced` — low-level; use `visibility='advanced'` or `visibility='all'`.
+  - `experimental` — unstable/future; same flag.
+  - `obsolete` — deprecated; same flag.
+  - `internal` — completely hidden, never returned even with `visibility='all'`.
+- **Efficient patching workflow**: use `search_nodes_live` with `includePins=true` to get
+  pin details in one call (avoids follow-up `get_node_details_live` calls). When you already
+  know which nodes you need, use `batch_lookup_nodes_live` to get all pins in one request.
+- **C# method nodes**: the live catalog includes accessor nodes (IsAccessor=true, visibility
+  shown in result). These are synthesized property/field getters/setters — demoted in search
+  scoring. The offline catalog `search_nodes` hides `Method`/`Getter`/`Setter` type nodes by
+  default; pass `includeMethodNodes=true` when writing custom C# node bodies.
+- **Pin defaults**: `defaultValue` on pins is usually empty — VL only stores explicit
+  overrides; type-system defaults (Float32=0, Boolean=false) are not in the metadata.
+- **Batch node lookup** (`POST /api/nodes/batch-lookup`): accepts `[{name, category?}]` array,
+  returns `[{name, result:{found, matchCount, nodes, suggestions}}]` for each input.
 
 ## Licensing
 

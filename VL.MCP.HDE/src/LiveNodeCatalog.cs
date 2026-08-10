@@ -837,8 +837,9 @@ internal class LiveNodeCatalog
                     if (fullL.Contains(term)) score += 15;
                     if (catL.Contains(term)) score += 8;
                 }
-                // Demote synthesized property/field accessors — real nodes win.
-                if (n.IsAccessor) score *= 0.3;
+                // Mild demotion for synthesized accessor nodes (property/field getters/setters)
+                // so that semantic nodes rank above them when names collide — but they still appear.
+                if (n.IsAccessor) score *= 0.7;
                 if (score > 0) scored.Add((n, score));
             }
             q = scored.OrderByDescending(s => s.Score).Select(s => s.Node);

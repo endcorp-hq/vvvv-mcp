@@ -308,6 +308,7 @@ internal static class BridgeVersion
                 // ── Live node catalog ──
                 ("GET", "/api/nodes") => HandleNodeSearch(request),
                 ("GET", "/api/nodes/lookup") => HandleNodeLookup(request),
+                ("POST", "/api/nodes/batch-lookup") => HandleBatchNodeLookup(request),
                 ("GET", "/api/nodes/categories") => _nodeCatalog.GetCategories(request.QueryString["prefix"]),
                 ("GET", "/api/nodes/stats") => HandleNodeStats(request),
 
@@ -963,7 +964,48 @@ internal static class BridgeVersion
             return new { found = false, error = "name parameter required" };
 
         var category = request.QueryString["category"];
-        return _nodeCatalog.Lookup(name, category);
+        var vis = request.QueryString["visibility"];
+        var includeHidden = vis == "all" || vis == "advanced";
+        return _nodeCatalog.Lookup(name, category, includeHidden);
+    }
+
+    private object HandleBatchNodeLookup(HttpListenerRequest request)
+    {
+        try
+        {
+            var body = ReadBody(request);
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            var root = doc.RootElement;
+
+            // Accept either an array of strings or [{name, category?}] objects
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Array)
+                return new { error = "Expected JSON array of {name, category?} objects or strings" };
+
+            var results = new List<object>();
+            foreach (var item in root.EnumerateArray())
+            {
+                string? name = null;
+                string? category = null;
+                if (item.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    name = item.GetString();
+                }
+                else if (item.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    if (item.TryGetProperty("name", out var n)) name = n.GetString();
+                    if (item.TryGetProperty("category", out var c)) category = c.GetString();
+                }
+
+                if (string.IsNullOrEmpty(name)) continue;
+                results.Add(new { name, result = _nodeCatalog.Lookup(name, category, includeHidden: false) });
+            }
+
+            return results;
+        }
+        catch (Exception ex)
+        {
+            return new { error = $"Batch lookup failed: {ex.Message}" };
+        }
     }
 
     private object HandleNodeStats(HttpListenerRequest request)

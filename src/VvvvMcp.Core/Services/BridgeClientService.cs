@@ -245,22 +245,36 @@ public class BridgeClientService : IDisposable
     /// Returns null when the bridge or the endpoint (bridge ≥ 0.3) is unavailable.
     /// </summary>
     public async Task<LiveNodeSearchResponse?> SearchLiveNodesAsync(
-        string? query, string? category = null, int limit = 30, bool includePins = false)
+        string? query, string? category = null, int limit = 30, bool includePins = false,
+        string? visibility = null)
     {
         var q = $"/api/nodes?limit={limit}&pins={(includePins ? "1" : "0")}";
         if (!string.IsNullOrWhiteSpace(query))    q += $"&query={Uri.EscapeDataString(query)}";
         if (!string.IsNullOrWhiteSpace(category)) q += $"&category={Uri.EscapeDataString(category)}";
+        if (!string.IsNullOrWhiteSpace(visibility)) q += $"&visibility={Uri.EscapeDataString(visibility)}";
         return await GetAsync<LiveNodeSearchResponse>(q);
     }
 
     /// <summary>
     /// Exact lookup of one node in the live registry, with full pin details.
     /// </summary>
-    public async Task<LiveNodeLookupResponse?> LookupLiveNodeAsync(string name, string? category = null)
+    public async Task<LiveNodeLookupResponse?> LookupLiveNodeAsync(
+        string name, string? category = null, bool includeHidden = false)
     {
         var q = $"/api/nodes/lookup?name={Uri.EscapeDataString(name)}";
         if (!string.IsNullOrWhiteSpace(category)) q += $"&category={Uri.EscapeDataString(category)}";
+        if (includeHidden) q += "&visibility=all";
         return await GetAsync<LiveNodeLookupResponse>(q);
+    }
+
+    /// <summary>
+    /// Batch lookup of multiple nodes in the live registry (one request, full pin details for all).
+    /// </summary>
+    public async Task<List<BatchNodeLookupResult>?> BatchLookupLiveNodesAsync(
+        IEnumerable<(string Name, string? Category)> nodes)
+    {
+        var payload = nodes.Select(n => new { name = n.Name, category = n.Category });
+        return await PostAsync<List<BatchNodeLookupResult>>("/api/nodes/batch-lookup", payload);
     }
 
     /// <summary>Ask the bridge to rebuild its live node snapshot (e.g. after installing a pack).</summary>
@@ -465,6 +479,10 @@ public class LiveNodeInfo
     public string Kind { get; set; } = "Operation";   // "Process" | "Operation"
     public string Package { get; set; } = "";
     public string SourceFile { get; set; } = "";
+    /// <summary>Visibility level: null/"default" = hi-level, "advanced", "experimental", "obsolete".</summary>
+    public string? Visibility { get; set; }
+    /// <summary>True for synthesized property/field accessor nodes (demoted in search).</summary>
+    public bool? Accessor { get; set; }
     public List<LivePinInfo> Inputs { get; set; } = new();
     public List<LivePinInfo> Outputs { get; set; } = new();
 }
@@ -491,4 +509,12 @@ public class LiveNodeStatsResponse
     public DateTime BuiltAt { get; set; }
     public bool Stale { get; set; }
     public string? LastError { get; set; }
+}
+
+/// <summary>One element in a batch lookup response — each input name + its lookup result.</summary>
+public class BatchNodeLookupResult
+{
+    public string Name { get; set; } = "";
+    /// <summary>The lookup result for this name (found/matchCount/nodes/suggestions).</summary>
+    public LiveNodeLookupResponse? Result { get; set; }
 }
