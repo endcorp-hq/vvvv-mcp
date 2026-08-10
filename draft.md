@@ -623,56 +623,13 @@ https://claude.ai/share/c6fdb60c-b312-4201-8a87-2999e1303bcb
 
 all of this has one goal: make the mcp a truly powerful/professional patching assistant, which can whip up full projects in a blink, not only single nodes after minutes of searching. It should be fast, know vvvv in and out and do all that while being token efficient
 
-when we have made the mcp significantly better, we will do a new commit/release, but we will change the licensing: free for non-commercial use; any commercial use requires a license (link). make sure all our dependencies allow that and do what these licenses might require. I will provide a recurring and perpetual license for individuals, studios (seat-base), maybe also enterprise via polar.sh. until lets keep all comits local, so the next update will already have the new license.
 
 
 
 
 
-we need to test live if alt+b is actually working. it has no in-app window, so no menu entry, probably ok, but it seems like it didnt work and the llm was only able to access vvvv when the in-app chat was running (alt+c)
 
 
-im not sure we should keep this getter/setter synthesization. users dont know about that, what are they really? or is that gone already now?
-
-the windows ocr is very bad, we dont understand more from that. Just look at a few images and the corresponding text, it's garbage. I could use ollama and a local model to work through the fotos maybe?
-
-i understand we have improved the knowledge or our mcp, i wonder how cleverly we serve that knowledge to it though. does it have to go through all knowledge first or do certain tools trigger certain knowledge reads. when do we serve which data? is some of it always available for a pointed start, etc. - i am not suggesting a specific way to go about this, i want you to come up with the best way, depending on tools, on how llms and mcps work. 
-
-
-Rather than saying "commercial use requires payment", define who the license applies to. For example:
-
-Free: Hobbyists, students, educators, research, and open-source projects.
-Commercial: Any use by or on behalf of a business, paid client work, internal business tooling, or products/services offered commercially.
-
-
-does the ocr script pick up changed images with same, ie check mod date?
-
-new tool: upgrade/update a package (for package devs)
-
-
-add html for any time openwebui is not reachable, especially on first start we have something nice like "hi, sit back and relax while we set up your new vvvvibecoding environment"
-
-graphify to understand patches faster?
-
-- node sizing: either we find a way to deduct it from some patches and node name length/pin count, or we'd have to add it to our node database (for this, we would need to find every node in a patch, probably would never be complete)
-
-
-
-would it help to also ship a skill which tells the mcp how to use its tools? over-engineered?
-
-
-owui aiodns vpn issue needs a solution; should probably deactivate aiodns while/after installing owui
-
-
-
-
-
-- performance checks: 60fps is the goal (usually)
-- gpu profiling
-
-- small robot showing where its working....?
-- setting pins, okay, setting io-boxes too?
-- feedback: node tooltips/outputs, render windows (live via spout for future stream analysis?)
 
 
 ---
@@ -909,73 +866,54 @@ the pre-IDisposable port-hostage bug.
 
 
 
-this repo holds the source for a vvvv mcp, as well as a vvvv hde extension which serves as a abridge and optionally provides a openwebui chat in-app in vvvv as a window. we have already made our mcp a lot smarter, see our knowledge docs and mcp tooling and respective notes here:
-here are some of the things i noticed when using this improved version, which we need to address:
-
-- its using a node which doesnt exist: rotationx
-- it inserts a * node with factor 1
-- node arrangements: it arranges nodes horizontally. vvvv is top-down, left to right, pins are on top/bottom of nodes. also it seems to make big gaps between nodes, but thats probably also due to incorrect node sizing
-- node sizing: all nodes are extended, meaning they are too long. height is ok, but i think thats hardcoded in the ui anyway, so we might also have that wrong and it just shows ok....node length is variable in vvvv, can be dragged to resize, but when dropping nodes their length should be minimal, which exception of grouping nodes like cons, group, rootscene, join, etc - these can be extended to make more room for the subgraphs going into them.....the minimal node size is depending on number of visible pins (each node has visible and hidden pins defaults), or node name length, whichever is longer. we need to extract the correct length calculation from the corrected patches; you can see that by inspecting the + and the cons node here. question also is if we should calculate this on the fly, or save with our node database. however we're using a mixed source, our local node database and the live available nodes in vvvv, for which these info most likely doesnt exist.....so lets stick to computing length probably.
-- node positioning: atm, when i create a few single nodes, they are all placed in the same spot, overlapping. I assume the same is true for build_patch generated subgraphs; most likely they will just be placed over other nodes; so we need to figure out the closest free space to the pins we want to connect the node/subgraph to.
-- the mcp is not validating the patch before saying its finished, eg reading logs after dropping or validating before dropping
-- patches have some unnecessary nodes, eg, multiply by 1, or a pbr material with a rgba connected to a box: both the pbr is the default material and r=g=b=a=1.0 is the default color on a pbr material. So these nodes are not wrong, just not necessary. Its good the mcp knows how to connect them though, so i am not saying we should stop that behaviour. Multipy by 1 between lfo and x rotation indeed doesnt make any sense, if a user wants to make it faster he/she can tweak the lfo. having the pbr with rgab to quickly be able to set a color is not the worst thing. So, its good and bad, not sure what to do......
-
-im also giving you the chat for the mcp version of the patch, as well as another similar conversation. Use them to see if there are other improvements we can make to how our mcp operates.
 
 
----
 
-# 2026-08-08 — layout, sizing, node guidance fixes (DONE)
 
-Issues from real usage (RotatingBox test patch via Open WebUI chat):
+we need to test live if alt+b is actually working. it has no in-app window, so no menu entry, probably ok, but it seems like it didnt work and the llm was only able to access vvvv when the in-app chat was running (alt+c)
 
-1. **Layout direction WRONG** — was LEFT-TO-RIGHT (horizontal columns); vvvv is TOP-TO-BOTTOM.
-2. **Node widths massively overestimated** — LFO got 207px (actual: 45), SceneWindow got 508px.
-3. **Wrong rotation node** — model picked RotationX (radians, non-idiomatic) instead of
-   Rotation (Pitch/Yaw/Roll, cycles) or Rotation (Successive) (continuous animation).
-4. **Unnecessary nodes** — * by 1, PBRMaterial + RGBA just to set white (the default).
-5. **add_node stacking** — all nodes placed at same (400, _nextY) position, overlapping.
 
-## Fixes applied
+im not sure we should keep this getter/setter synthesization. users dont know about that, what are they really? or is that gone already now?
 
-### PatchBuilderService.cs — ComputeLayout rewrite
-- **Direction**: rows by depth (Y increases), siblings stack horizontally (X) — matches
-  real vvvv patches (sources at top, sinks at bottom).
-- **Width formula** (calibrated against real patches):
-  - Operators ≤2 chars: fixed 25px
-  - Standard nodes: `name.Length * 6 + padding` (process=27, operation=15)
-  - Complex nodes (>8 visible pins): `longestInputPin * 4 + 101`
-  - Reference: +→25, Cons→39, LFO→45, Box→165, DirectionalLight→185, SceneWindow→205
-- **Starting position**: X=43, Y=40 (left-aligned, top of canvas).
-- **Gaps**: 30px vertical between depth levels, 30px horizontal between siblings.
+the windows ocr is very bad, we dont understand more from that. Just look at a few images and the corresponding text, it's garbage. I could use ollama and a local model to work through the fotos maybe?
 
-### PatchWriterService.cs — add_node positioning
-- Now scans existing nodes on the canvas and places new nodes BELOW the lowest existing
-  node (30px gap). No more overlapping at fixed (400, 200).
-- Default X changed from 400 → 43 (consistent with build_patch layout).
+i understand we have improved the knowledge or our mcp, i wonder how cleverly we serve that knowledge to it though. does it have to go through all knowledge first or do certain tools trigger certain knowledge reads. when do we serve which data? is some of it always available for a pointed start, etc. - i am not suggesting a specific way to go about this, i want you to come up with the best way, depending on tools, on how llms and mcps work. 
 
-### ServerInstructions.cs — new MINIMALISM + ROTATION rules
-- MINIMALISM: "do NOT add nodes that just set defaults. Unconnected pins keep their
-  default. Never insert * by 1. Prefer fewest nodes that achieve the goal."
-- ROTATION: explicit guidance on Rotation (Successive) vs Rotation vs RotationX/Y/Z,
-  with the instruction to NOT use RotationX/Y/Z.
 
-### Knowledge docs
-- **vl-quickref.md**: expanded Stride scene section with ranked rotation patterns,
-  minimalism rules, removed PBRMaterial from the default scene diagram.
-- **vl-common-graphs.md**: added "Minimal rotating box (5 nodes, 5 links)" template
-  using Rotation (Successive) — no LFO, no multiply, no material node.
-- **vl-file-format.md**: replaced node size table with calibrated reference widths and
-  correct formula. Layout dimensions now state "Top-to-bottom" as the dataflow direction.
-- **vl-patterns.md**: updated layout convention note (top-to-bottom, height always 19).
 
-## Still open
-- Node width calculation is approximate (±5-10px for most nodes, up to ±20px for some
-  operations like "Rotation" at 63 vs actual 54). Perfect accuracy would require knowing
-  vvvv's internal font metrics. Current accuracy is acceptable (correct order of magnitude,
-  no more 5x overestimates).
-- RotationX actually EXISTS in the live registry but is non-idiomatic. The ServerInstructions
-  now explicitly ban it. If the model still picks it, we could add a deny-list in the
-  NodeResolutionService that redirects RotationX → Rotation with a warning.
-- "Grouping nodes" (RootScene, Cons) are sometimes manually widened in practice — the auto-
-  layout doesn't attempt this (would need to know which nodes receive many children).
+does the ocr script pick up changed images with same, ie check mod date?
+
+new tool: upgrade/update a package (for package devs)
+
+
+add html for any time openwebui is not reachable, especially on first start we have something nice like "hi, sit back and relax while we set up your new vvvvibecoding environment"
+
+graphify to understand patches faster?
+
+- node sizing: either we find a way to deduct it from some patches and node name length/pin count, or we'd have to add it to our node database (for this, we would need to find every node in a patch, probably would never be complete)
+
+
+
+would it help to also ship a skill which tells the mcp how to use its tools? over-engineered?
+
+
+owui aiodns vpn issue needs a solution; should probably deactivate aiodns while/after installing owui
+
+
+the live patcher needs a way to remove nodes and links from the patch. the ui seems to also do some checks regarding links, ie no 2 connections running into the same pin. reset all pins of a node at once.
+
+we are setting pins with default values
+we are accessing c# only methods and try to patch with them
+node lengths still seem to account for categories even though not shown, eg rgba join or vector3 join - can be mae longer intentionally (grouping nodes)
+
+
+
+
+
+
+- performance checks: 60fps is the goal (usually)
+- gpu profiling
+
+- small robot showing where its working....?
+- setting pins, okay, setting io-boxes too?
+- feedback: node tooltips/outputs, render windows (live via spout for future stream analysis?)
