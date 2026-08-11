@@ -58,7 +58,7 @@ internal static class ChatPlaceholderPage
 </head>
 <body>
   <div class="logo">/</div>
-  <h1>Setting up your vvvvibe-coding environment</h1>
+  <h1>Setting up your vvvvibe-patching environment</h1>
   <p class="sub">Sit back and relax — the chat is starting up.<br>
   First launch can take a moment while the AI backend initializes.</p>
   <div class="bar"></div>

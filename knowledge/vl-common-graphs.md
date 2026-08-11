@@ -49,6 +49,26 @@ LFO [Animation].Phase → OrbitCamera.Initial Yaw          (optional animation)
 ```
 Minimal example: VL.Addons.Stride help "Reference WireBox.vl".
 
+**Camera**: SceneWindow has a built-in orbit camera when `Enable Default Camera` is true (the default).
+Never add `Camera [Stride.Cameras]` unless the user explicitly needs a custom camera.
+
+**Light**: Always include `DirectionalLight [Stride.Lights].Entity → RootScene.Child`. Without a light,
+PBRMaterial renders completely black. Default position/target/intensity values are fine — do not override them.
+Note: `ColorMaterial` is UNLIT and does not need a light — it always shows the specified color.
+
+**Material choice**:
+- `ColorMaterial [Stride.Materials]` — flat/unlit. Use for a simple colored box. **No light required.** Wire: `RGBA (Join).Result → ColorMaterial.Color → Box.Material`.
+- `PBRMaterial [Stride.Materials]` — physically based (metallic/roughness). **REQUIRES DirectionalLight or scene renders black.** Only use when the user explicitly wants PBR.
+
+**Material color**: `ColorMaterial.Color` and `PBRMaterial.Color` accept `GPU<RGBA>`. The output of
+`RGBA (Join)` is `RGBA` which connects directly to these pins. **`ColorIn [Stride.Materials.Inputs]`
+is NOT needed — never use it** unless bridging from a reactive IChannel. Never place ColorIn without
+connecting an RGBA source to its Value pin (an unconnected ColorIn produces no useful output).
+
+**State Output vs Output**: `PBRMaterial` exposes two outputs:
+- `Output : Material` — the Material value; connects to `Box.Material`. USE THIS.
+- `State Output : PBRMaterial` (hidden by default) — the process instance for direct manipulation. Do not use to feed Box.Material.
+
 Minimal rotating box (5 nodes, 5 links):
 ```
 Rotation (Successive) [3D.Transform]  .Result → Box [Stride.Models].Transformation

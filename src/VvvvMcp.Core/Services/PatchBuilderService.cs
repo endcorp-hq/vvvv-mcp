@@ -427,7 +427,12 @@ public class PatchBuilderService
                 el.Add(new XAttribute("IsHidden", "true"));
         }
 
-        // ── 8. Save once ─────────────────────────────────────────────────────
+        // ── 8. Full-canvas relayout then save ────────────────────────────────
+        // Recompute positions for every node in the canvas using the complete
+        // graph (existing + newly added). This fixes multi-call scenarios where
+        // depth was 0 for sinks placed in earlier calls without links.
+        RelayoutFullCanvas(doc);
+
         _writer.SaveDocument(doc, spec.FilePath);
 
         // ── 9. Verify via bridge ─────────────────────────────────────────────
@@ -467,10 +472,13 @@ public class PatchBuilderService
                 if (errors is not null)
                 {
                     var errs = FilterDocErrors(errors, docId)
-                        .Where(e => e.Severity?.Contains("Error", StringComparison.OrdinalIgnoreCase) ?? true)
-                        .Take(5)
+                        // Report ALL severity levels (Error, Warning, etc.).
+                        // Type-mismatch issues in vvvv can arrive as non-Error severity;
+                        // filtering to Error-only causes them to be silently dropped.
+                        .Take(10)
                         .Select(e => new
                         {
+                            e.Severity,
                             e.Message,
                             e.Why,
                             e.ElementId,
@@ -480,13 +488,14 @@ public class PatchBuilderService
                                       .FirstOrDefault(p => p.Value.Equals(e.ElementId, StringComparison.OrdinalIgnoreCase)).Key
                         })
                         .ToList();
+                    var errorCount = errs.Count(e => e.Severity?.Contains("Error", StringComparison.OrdinalIgnoreCase) ?? true);
                     verification = new
                     {
-                        compileErrors = errs.Count,
-                        errors = errs,
-                        hint = errs.Count > 0
+                        compileErrors = errorCount,
+                        messages = errs,
+                        hint = errorCount > 0
                             ? "Fix the spec and re-run build_patch — it is safe to re-run on the same file (remove broken nodes first with remove_node if needed)."
-                            : "No compile errors."
+                            : errs.Count > 0 ? "Warnings present but no compile errors." : "No compile errors."
                     };
                 }
             }
@@ -555,15 +564,28 @@ public class PatchBuilderService
         return false;
     }
 
-    /// <summary>Errors belonging to a document (by Document Id); errors without doc info are included.</summary>
+    /// <summary>
+    /// Errors belonging to a document (by Document Id).
+    /// If the session only has errors for OTHER documents (none for ours) we include all
+    /// errors — this surfaces type-mismatch messages that vvvv attributes to a dependency
+    /// document rather than the patch that actually contains the bad link.
+    /// Errors with no DocumentId are always included.
+    /// </summary>
     private static IEnumerable<BridgeErrorInfo> FilterDocErrors(List<BridgeErrorInfo>? errors, string? docId)
     {
         if (errors is null) return Enumerable.Empty<BridgeErrorInfo>();
+        // No doc-id filtering possible or no errors have ids at all → return everything.
         if (string.IsNullOrEmpty(docId) || !errors.Any(e => e.DocumentId is not null))
             return errors;
-        return errors.Where(e =>
+
+        var ourErrors = errors.Where(e =>
             e.DocumentId is null ||
-            e.DocumentId.Equals(docId, StringComparison.OrdinalIgnoreCase));
+            e.DocumentId.Equals(docId, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        // If there are errors but none map to our document, return all errors —
+        // vvvv sometimes attributes link/type errors to the library document that
+        // defines the node types rather than the patch with the bad connection.
+        return ourErrors.Count > 0 ? ourErrors : errors;
     }
 
     /// <summary>
@@ -1031,6 +1053,218 @@ public class PatchBuilderService
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Re-positions ALL nodes and pads in the canvas using the complete graph from the XML.
+    /// Called after every build_patch write so that multi-call scenarios (where each call
+    /// only has partial graph info) still produce correct top-to-bottom layouts.
+    /// Reads widths/heights from existing Bounds; reads adjacency from all Link elements.
+    /// Skips 2-value Bounds (definition/container nodes like Application).
+    /// </summary>
+    private static void RelayoutFullCanvas(XDocument doc)
+    {
+        const int GapY   = 20;
+        const int StartY = 40;
+        const int ColGap = 20;
+        const int StartX = 43;
+
+        var canvas    = GetMainCanvas(doc);
+        var appPatch  = GetApplicationPatch(doc);
+
+        // ── Collect all positionable elements ────────────────────────────────
+        // Nodes: 4-value Bounds only (skip 2-value container/definition nodes)
+        // Pads:  all Pad elements have 4-value Bounds
+        var elements = new List<XElement>();
+        foreach (var node in canvas.Elements("Node"))
+        {
+            var b = node.Attribute("Bounds")?.Value;
+            if (b != null && b.Split(',').Length == 4)   // only 4-value (x,y,w,h)
+                elements.Add(node);
+        }
+        foreach (var pad in canvas.Elements("Pad"))
+        {
+            var b = pad.Attribute("Bounds")?.Value;
+            if (b != null && b.Split(',').Length == 4)
+                elements.Add(pad);
+        }
+
+        if (elements.Count == 0) return;
+
+        // ── Build pin→element map ─────────────────────────────────────────────
+        var pinToElem = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        foreach (var elem in elements)
+        {
+            // Nodes have <Pin> children; Pads have no pins (they are sources)
+            foreach (var pin in elem.Elements("Pin"))
+            {
+                var pid = pin.Attribute("Id")?.Value;
+                if (pid != null) pinToElem[pid] = elem;
+            }
+            // Pads themselves act as the "output pin" (their element Id is the source in links)
+            var eid = elem.Attribute("Id")?.Value;
+            if (eid != null) pinToElem[eid] = elem;
+        }
+
+        var elemId = elements
+            .Select(e => e.Attribute("Id")?.Value)
+            .Where(id => id != null)
+            .ToHashSet(StringComparer.Ordinal)!;
+
+        // ── Parse existing Bounds for width and height ────────────────────────
+        var widthOf  = new Dictionary<string, int>(StringComparer.Ordinal);
+        var heightOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var elem in elements)
+        {
+            var id = elem.Attribute("Id")?.Value;
+            if (id == null) continue;
+            var parts = elem.Attribute("Bounds")?.Value.Split(',');
+            widthOf[id]  = (parts?.Length >= 3 && int.TryParse(parts[2].Trim(), out var w)) ? w : 35;
+            heightOf[id] = (parts?.Length >= 4 && int.TryParse(parts[3].Trim(), out var h)) ? h : 19;
+        }
+
+        // ── Read all links: build edge list (fromElemId, toElemId, toPinName) ─
+        var edges = new List<(string fromId, string toId, string toPinName)>();
+        foreach (var link in appPatch.Elements("Link"))
+        {
+            var ids = link.Attribute("Ids")?.Value?.Split(',');
+            if (ids?.Length != 2) continue;
+            var srcPinId = ids[0].Trim();   // output pin (source)
+            var dstPinId = ids[1].Trim();   // input  pin (target)
+
+            if (!pinToElem.TryGetValue(srcPinId, out var srcElem)) continue;
+            if (!pinToElem.TryGetValue(dstPinId, out var dstElem)) continue;
+
+            var fromId = srcElem.Attribute("Id")?.Value;
+            var toId   = dstElem.Attribute("Id")?.Value;
+            if (fromId == null || toId == null || fromId == toId) continue;
+
+            // Find the target pin's Name attribute so we can compute pin index
+            var dstPin = dstElem.Elements("Pin")
+                .FirstOrDefault(p => p.Attribute("Id")?.Value == dstPinId);
+            var toPinName = dstPin?.Attribute("Name")?.Value ?? "";
+
+            edges.Add((fromId, toId, toPinName));
+        }
+
+        // ── Topological depth (longest path from a source) ────────────────────
+        var depth = elemId.ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
+        for (int pass = 0; pass < elemId.Count; pass++)
+        {
+            foreach (var (fromId, toId, _) in edges)
+            {
+                if (!depth.ContainsKey(fromId) || !depth.ContainsKey(toId)) continue;
+                if (depth[toId] < depth[fromId] + 1)
+                    depth[toId] = depth[fromId] + 1;
+            }
+        }
+
+        // ── Preserve depth floor from existing Y positions ────────────────────
+        // When links fail (e.g. offline catalog with wrong pin names), the actual-link
+        // depth may be 0 for nodes that ComputeLayout correctly placed at depth ≥ 1.
+        // Read each element's current Y and use it as a MINIMUM depth so RelayoutFullCanvas
+        // never moves a node UPWARD (to a shallower row) relative to what was already computed.
+        // Typical row spacing ≈ 39 px (19 node height + 20 gap); use it for the estimate.
+        const int TypicalRowSpacing = 39;
+        foreach (var elem in elements)
+        {
+            var id = elem.Attribute("Id")?.Value;
+            if (id == null || !depth.ContainsKey(id)) continue;
+            var parts = elem.Attribute("Bounds")?.Value?.Split(',');
+            if (parts?.Length >= 2 && int.TryParse(parts[1].Trim(), out var yPos))
+            {
+                var estimatedDepth = Math.Max(0, (yPos - StartY) / TypicalRowSpacing);
+                if (depth[id] < estimatedDepth)
+                    depth[id] = estimatedDepth;
+            }
+        }
+
+        // ── Y positions: row per depth level ─────────────────────────────────
+        var maxDepth = depth.Values.Count > 0 ? depth.Values.Max() : 0;
+        var rowY = new int[maxDepth + 1];
+        {
+            int y = StartY;
+            for (int d = 0; d <= maxDepth; d++)
+            {
+                rowY[d] = y;
+                var rowH = elemId.Where(id => depth[id] == d)
+                    .Select(id => heightOf.TryGetValue(id, out var h) ? h : 19)
+                    .DefaultIfEmpty(19).Max();
+                y += rowH + GapY;
+            }
+        }
+
+        // ── Link metadata: fromId → list of (toId, pinIndex) ─────────────────
+        // pinIndex = 0-based visible-input index in the target element
+        var linkMeta = elemId.ToDictionary(id => id, _ => new List<(string toId, int pinIdx)>(), StringComparer.Ordinal);
+        foreach (var (fromId, toId, toPinName) in edges)
+        {
+            if (!linkMeta.ContainsKey(fromId)) continue;
+            var dstElem2 = elements.FirstOrDefault(e => e.Attribute("Id")?.Value == toId);
+            int pinIdx = 0;
+            if (dstElem2 != null && !string.IsNullOrEmpty(toPinName))
+            {
+                var visInputs = dstElem2.Elements("Pin")
+                    .Where(p => p.Attribute("Kind")?.Value == "InputPin"
+                             && p.Attribute("IsHidden")?.Value != "true")
+                    .ToList();
+                var idx = visInputs.FindIndex(p =>
+                    p.Attribute("Name")?.Value?.Equals(toPinName, StringComparison.OrdinalIgnoreCase) == true);
+                if (idx >= 0) pinIdx = idx;
+            }
+            if (!linkMeta[fromId].Any(m => m.toId == toId && m.pinIdx == pinIdx))
+                linkMeta[fromId].Add((toId, pinIdx));
+        }
+
+        // ── X positions: bottom-up, pin-aware ────────────────────────────────
+        var xLeft = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        var byDepthDesc = elemId
+            .GroupBy(id => depth[id])
+            .OrderByDescending(g => g.Key);
+
+        foreach (var grp in byDepthDesc)
+        {
+            var layer = grp.ToList();
+
+            // Preferred center X = average of (successor.left + 5 + 20*pinIdx)
+            var prefCenter = new Dictionary<string, double>(StringComparer.Ordinal);
+            foreach (var id in layer)
+            {
+                var placed = linkMeta.TryGetValue(id, out var succs)
+                    ? succs.Where(m => xLeft.ContainsKey(m.toId)).ToList()
+                    : new List<(string toId, int pinIdx)>();
+                prefCenter[id] = placed.Count > 0
+                    ? placed.Sum(m => (double)(xLeft[m.toId] + 5 + 20 * m.pinIdx)) / placed.Count
+                    : StartX + widthOf.GetValueOrDefault(id, 35) / 2.0;
+            }
+
+            layer.Sort((a, b) => prefCenter[a].CompareTo(prefCenter[b]));
+
+            int prevRight = StartX - ColGap;
+            foreach (var id in layer)
+            {
+                var w = widthOf.GetValueOrDefault(id, 35);
+                var wantedLeft = (int)Math.Round(prefCenter[id] - w / 2.0);
+                var actualLeft = Math.Max(prevRight + ColGap, Math.Max(StartX, wantedLeft));
+                xLeft[id]  = actualLeft;
+                prevRight  = actualLeft + w;
+            }
+        }
+
+        // ── Update Bounds for every element ──────────────────────────────────
+        foreach (var elem in elements)
+        {
+            var id = elem.Attribute("Id")?.Value;
+            if (id == null || !xLeft.TryGetValue(id, out var x)) continue;
+
+            var d = depth.TryGetValue(id, out var dep) ? dep : 0;
+            var y = d < rowY.Length ? rowY[d] : StartY;
+            var w = widthOf.GetValueOrDefault(id, 35);
+            var h = heightOf.GetValueOrDefault(id, 19);
+
+            elem.SetAttributeValue("Bounds", $"{x},{y},{w},{h}");
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

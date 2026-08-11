@@ -140,6 +140,34 @@ Bridge (VL.MCP.HDE/src):
 - **Duplicate link guard**: `build_patch` automatically removes any pre-existing link to an input pin
   before creating a new one. This prevents stale connections when re-patching an existing canvas and
   mirrors vvvv's own UI behaviour (connecting to a pin that already has a link replaces it).
+- **Multi-component value format**: Vector3, RGBA, Vector2, Vector4, and Matrix values must use
+  `"x, y, z"` (comma + space) as separator. `"1,1,1"` (no space) may parse incorrectly in some
+  IOBox contexts; `"111"` (no commas) is parsed as a scalar and causes visual corruption.
+- **IOBox type rules**: A Vector3 IOBox outputs `Vector3`. It CANNOT connect to individual `Float32`
+  component inputs (X, Y, Z pins of `Vector (Join)`). Use separate `Float32` pads for components.
+  Same applies to RGBA → float and any typed IOBox → individual component. This is a type mismatch.
+- **Node-level defaults differ from type defaults**: `build_patch`'s `IsTypeDefault` only suppresses
+  the VL type-system zero defaults (Float32=0, Vector3=0,0,0, etc.). Node-level defaults like
+  Box.Size=(1,1,1) or Box.Tessellation=1 are NOT suppressed — don't pass them in `values{}` since
+  they also enlarge the pin unnecessarily. Only set values that differ from the node's natural default.
+- **Stride GPU<T> pins**: `ColorMaterial.Color` and `PBRMaterial.Color` accept `GPU<RGBA>`.
+  `RGBA (Join)` output (`RGBA`) connects directly to these pins — `ColorIn [Stride.Materials.Inputs]`
+  is NOT needed. `ColorIn` is only required when bridging from a reactive channel or IOBox at runtime.
+  Never place ColorIn without an RGBA source connected to its Value pin.
+- **PBR vs Color material / lighting**: `PBRMaterial` is physically based and renders completely
+  BLACK without a light in the scene. `ColorMaterial` is flat/unlit and always shows the color
+  regardless of lighting. Prefer `ColorMaterial` for simple colored scenes (no light needed).
+  When using `PBRMaterial`, ALWAYS include `DirectionalLight [Stride.Lights]` in the RootScene.
+- **State Output vs Output**: Many Stride/vvvv process nodes have two outputs:
+  - `Output: <MaterialType>` — the usable VALUE (e.g. `Material`) for connecting downstream (e.g. `Box.Material`)
+  - `State Output: <NodeType>` (hidden by default) — the process INSTANCE for direct manipulation
+  Always use the `.Output` pin. `State Output` is only for operating on the instance directly.
+- **Error reporting**: `build_patch` now reports ALL severity levels (Error + Warning). Type-mismatch
+  errors ("entity is not sceneinstance") may arrive as non-Error severity from vvvv. If the
+  verification shows messages, treat them as problems even if compileErrors=0.
+- **Error doc attribution**: `FilterDocErrors` now falls back to ALL errors when none match our
+  document — vvvv sometimes attributes link type errors to the library document (VL.Stride.Runtime)
+  rather than the patch containing the bad connection.
 
 ## Build & test
 
