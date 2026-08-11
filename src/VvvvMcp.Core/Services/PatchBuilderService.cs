@@ -50,6 +50,13 @@ public class PatchBuilderService
         public bool Open { get; set; } = false;
         /// <summary>"compact" (ids of linked pins only) or "full" (all pin ids).</summary>
         public string Verbosity { get; set; } = "compact";
+        /// <summary>
+        /// When true, skip unresolvable nodes instead of aborting the whole build.
+        /// The response will include a 'skippedNodes' list with the unresolved entries.
+        /// Use this when some nodes might be missing (e.g. user asked for a non-existent node)
+        /// so the resolvable ones still get placed.
+        /// </summary>
+        public bool SkipUnresolvable { get; set; } = false;
     }
 
     public class NodeSpec
@@ -187,13 +194,19 @@ public class PatchBuilderService
 
         if (resolutionErrors.Count > 0)
         {
-            return new
+            // If skipUnresolvable=true, continue with the nodes that DID resolve.
+            // If all nodes failed, still abort.
+            if (!spec.SkipUnresolvable || resolved.Count == 0)
             {
-                success = false,
-                phase = "resolve",
-                error = "Some nodes could not be resolved — nothing was written.",
-                resolutionErrors
-            };
+                return new
+                {
+                    success = false,
+                    phase = "resolve",
+                    error = "Some nodes could not be resolved — nothing was written.",
+                    resolutionErrors
+                };
+            }
+            // Otherwise fall through — resolvable nodes are in `resolved`, errors in `resolutionErrors`
         }
 
         // ── 3. Dependencies ──────────────────────────────────────────────────
@@ -487,25 +500,28 @@ public class PatchBuilderService
             created,
             savedFirst = savedFirst ? true : (bool?)null,
             filePath = spec.FilePath,
-            nodes = spec.Nodes.Select(n =>
-            {
-                var r = resolved[n.Key];
-                var result = new Dictionary<string, object?>
+            nodes = spec.Nodes
+                .Where(n => resolved.ContainsKey(n.Key))  // only resolved nodes
+                .Select(n =>
                 {
-                    ["key"] = n.Key,
-                    ["id"] = nodeIds[n.Key],
-                    ["node"] = r.FullName,
-                    ["kind"] = r.Kind,
-                    ["origin"] = r.Origin
-                };
-                if (full)
-                    result["pins"] = pinIds[n.Key];
-                else
-                    result["pins"] = pinIds[n.Key]
-                        .Where(kv => linkedPinIds.Contains(kv.Value))
-                        .ToDictionary(kv => kv.Key, kv => kv.Value);
-                return result;
-            }).ToList(),
+                    var r = resolved[n.Key];
+                    var result = new Dictionary<string, object?>
+                    {
+                        ["key"] = n.Key,
+                        ["id"] = nodeIds[n.Key],
+                        ["node"] = r.FullName,
+                        ["kind"] = r.Kind,
+                        ["origin"] = r.Origin
+                    };
+                    if (full)
+                        result["pins"] = pinIds[n.Key];
+                    else
+                        result["pins"] = pinIds[n.Key]
+                            .Where(kv => linkedPinIds.Contains(kv.Value))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value);
+                    return result;
+                }).ToList(),
+            skippedNodes = resolutionErrors.Count > 0 ? resolutionErrors : null,
             pads = padIds.Select(kv => new { key = kv.Key, id = kv.Value }).ToList(),
             linksCreated,
             linkErrors = linkErrors.Count > 0 ? linkErrors : null,

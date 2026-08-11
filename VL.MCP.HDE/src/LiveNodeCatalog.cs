@@ -321,20 +321,31 @@ internal class LiveNodeCatalog
         }
 
         // Member operations of types (records/classes): Create, Update, methods…
+        // Only include OperationDefinitions from VL-defined types (sym.IsForeign = false).
+        // Types where IsForeign = true are imported from external C# assemblies (e.g. Matrix from
+        // Stride.Core.Mathematics). Their OperationDefinitions contain C# method nodes that may be
+        // stale binary symbols not in the current node browser (e.g. RotationX, RotationY removed from
+        // VL.CoreLib.vl but still in the compiled binary for backward compat).
+        // VL-defined types (IsForeign = false) like BezierSegment have valid operations like Split.
         if (!isInternal)
         {
-            var opDefs = accessors.Prop(st, "OperationDefinitions")?.GetValue(sym) as IEnumerable;
-            if (opDefs is not null)
+            bool isForeignType = accessors.Prop(st, "IsForeign")?.GetValue(sym) as bool? ?? false;
+
+            if (!isForeignType)
             {
-                foreach (var op in opDefs)
+                var opDefs = accessors.Prop(st, "OperationDefinitions")?.GetValue(sym) as IEnumerable;
+                if (opDefs is not null)
                 {
-                    try
+                    foreach (var op in opDefs)
                     {
-                        if (!accessors.Implements(op.GetType(), "INodeDefinitionSymbol")) continue;
-                        var node = ExtractNodeFromSymbol(op, accessors, package, filePath);
-                        if (node is not null) { nodes.Add(node); added++; }
+                        try
+                        {
+                            if (!accessors.Implements(op.GetType(), "INodeDefinitionSymbol")) continue;
+                            var node = ExtractNodeFromSymbol(op, accessors, package, filePath);
+                            if (node is not null) { nodes.Add(node); added++; }
+                        }
+                        catch { }
                     }
-                    catch { }
                 }
             }
         }
@@ -822,6 +833,37 @@ internal class LiveNodeCatalog
     private static bool IsBoundaryChar(char c) =>
         c is ' ' or '.' or '(' or ')' or '_' or '-' or '/';
 
+    /// <summary>Fast check of how many nodes match a query at a given visibility tier — no serialization.</summary>
+    public int SearchCount(string? query, string? category, bool includeHidden = false)
+    {
+        List<LiveNode> snapshot;
+        lock (_gate) snapshot = _nodes;
+
+        IEnumerable<LiveNode> q = snapshot.Where(n => n.Visibility != "internal");
+        if (!includeHidden) q = q.Where(n => n.Visibility == "default");
+        if (!string.IsNullOrWhiteSpace(category))
+            q = q.Where(n => n.Category.StartsWith(category, StringComparison.OrdinalIgnoreCase));
+
+        if (string.IsNullOrWhiteSpace(query)) return q.Count();
+
+        var terms = query.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return q.Count(n =>
+        {
+            var nameL = n.Name.ToLowerInvariant();
+            var fullL = n.FullName.ToLowerInvariant();
+            var catL  = n.Category.ToLowerInvariant();
+            foreach (var term in terms)
+            {
+                if (nameL == term || nameL.StartsWith(term, StringComparison.Ordinal)
+                    || StartsAtWordBoundary(nameL, term)
+                    || StartsAtWordBoundary(fullL, term)
+                    || StartsAtWordBoundary(catL, term))
+                    return true;
+            }
+            return false;
+        });
+    }
+
     // ── Query API (called from HTTP handler threads) ──────────────────────────
 
     public object Search(string? query, string? category, int limit, bool includePins, bool includeHidden = false)
@@ -921,6 +963,23 @@ internal class LiveNodeCatalog
                 .Where(n => n.FullName.Equals(name, StringComparison.OrdinalIgnoreCase)
                          || n.FullName.EndsWith("." + name, StringComparison.OrdinalIgnoreCase))
                 .ToList();
+        }
+        if (matches.Count == 0)
+        {
+            // Try "NodeName (TypeHint)" convention:
+            // "Split (BezierSegment)" → find "Split" where category contains "BezierSegment"
+            // "Create (BezierKnot)"   → find "Create" where category contains "BezierKnot"
+            // This is how vvvv users refer to type-context operations in the node browser.
+            var paren = name.IndexOf(" (", StringComparison.Ordinal);
+            if (paren > 0)
+            {
+                var baseName = name[..paren];
+                var typeHint = name[(paren + 2)..].TrimEnd(')');
+                matches = pool
+                    .Where(n => n.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase)
+                             && n.Category.Contains(typeHint, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
         }
         if (!string.IsNullOrWhiteSpace(category))
         {

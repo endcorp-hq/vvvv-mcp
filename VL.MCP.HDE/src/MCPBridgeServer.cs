@@ -951,6 +951,16 @@ internal static class BridgeVersion
         var vis = request.QueryString["visibility"];
         var includeHidden = vis == "all" || vis == "advanced";
 
+        // Zero-result fallback: when searching with default visibility and the query is non-empty,
+        // first try default-only. If 0 results, re-search across all tiers (advanced/experimental too).
+        // This ensures nodes like "Cast" (advanced) surface even without explicit visibility=advanced.
+        // The results include the 'visibility' field so the AI knows they're in a non-default tier.
+        if (!string.IsNullOrWhiteSpace(query) && !includeHidden
+            && _nodeCatalog.SearchCount(query, category, includeHidden: false) == 0)
+        {
+            return _nodeCatalog.Search(query, category, limit, includePins, includeHidden: true);
+        }
+
         return _nodeCatalog.Search(query, category, limit, includePins, includeHidden);
     }
 
@@ -1282,6 +1292,10 @@ internal static class BridgeVersion
         done.Wait(TimeSpan.FromSeconds(3));
         return result;
     }
+
+    // ── UI Thread MainForm Exploration ─────────────────────────────────────────
+
+    // ── UI Thread MainForm Exploration ─────────────────────────────────────────
 
     // ── UI Thread MainForm Exploration ─────────────────────────────────────────
 

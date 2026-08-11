@@ -219,7 +219,8 @@ public class NodeCatalogService
             .ToList();
         if (variant.Count > 0) return variant;
 
-        // Name with variant stripped: "Rotation (Successive)" → "Rotation"
+        // Name with variant stripped: "Rotation (Successive)" → base="Rotation", variant="Successive"
+        // Also handles type-context: "Split (BezierSegment)" → base="Split", hint="BezierSegment"
         var paren = name.IndexOf(" (", StringComparison.Ordinal);
         if (paren > 0)
         {
@@ -227,7 +228,8 @@ public class NodeCatalogService
             var variantName = name[(paren + 2)..].TrimEnd(')');
             var matches = _catalog!.Nodes
                 .Where(n => n.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase)
-                         && n.FullName.Contains($"({variantName})", StringComparison.OrdinalIgnoreCase))
+                         && (n.FullName.Contains($"({variantName})", StringComparison.OrdinalIgnoreCase)
+                             || n.Category.Contains(variantName, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
             if (matches.Count > 0) return matches;
         }

@@ -53,6 +53,28 @@ Bridge (VL.MCP.HDE/src):
   over placed successors. Nodes within a layer sorted by preferred X then packed left-to-right
   without overlap. StartX=43, StartY=40. ColGap=20. Pads get type-specific 4-value bounds
   (Float32/Int=35×15, Vector3=85×15, Vector2=65×15, RGBA=65×15, Boolean=35×35, String=150×20).
+- **Live catalog symbol sources** (`ExtractFromCompilation`): iterates `DocumentsAndPackages` which
+  has two fundamentally different source types:
+  - `DocSymbols` (open documents) → VL source, always current, contains `PatchedXxx` symbols
+  - `CompiledSymbols` (binary packages like VL.CoreLib.dll) → Roslyn analysis of the binary,
+    may contain stale symbols removed from the .vl source but still in old binary metadata
+  - `CompiledSymbols.DefinedSymbols` groups contain `ImportedConcreteTypeSymbol` items. Each
+    such type has `OriginalSymbolSource.IsForeign`:
+    - **`IsForeign = false`**: VL-compiled type (from VL.CoreLib.vl source) → operations are valid
+      patchable nodes (e.g. `Split (BezierSegment)` on BezierSegment record)
+    - **`IsForeign = true`**: C# type from a foreign assembly (e.g. Matrix from Stride.Core.Mathematics)
+      → operations are C# method wrappers that may be stale/removed (e.g. `RotationX`, `RotationY/Z`)
+  - **Fix**: `ExtractSymbolAndMembers` skips `OperationDefinitions` when `OriginalSymbolSource.IsForeign=true`.
+    This prevents stale C# method nodes from appearing in the patchable catalog.
+  - C# methods from foreign types are NOT in the node browser — they were C# method node WRAPPERS
+    that were defined in VL.CoreLib.vl at some point but removed. The binary retains them for
+    backward compat; the live vvvv session reports "Not found" when they're used in patches.
+  - **Discovery path**: the `IsForeign` flag is a DIRECT property on `ImportedConcreteTypeSymbol`
+    accessible via `sym.GetType().GetProperty("IsForeign").GetValue(sym)`. `OriginalSymbolSource`
+    exists as a property but returns null at runtime — use `IsForeign` directly on the type symbol.
+    Verified live: `Matrix` (Stride C# struct) has `IsForeign=true`; `BezierSegment` (VL record)
+    has `IsForeign=false`. Fixing Block 2 in `ExtractSymbolAndMembers` reduced catalog from ~18,764
+    to ~16,258 nodes, removing 2,506 stale C# method nodes.
 - Node XML `Bounds` height: **19** for single-line nodes; **26** for two-line nodes (record/class
   method operations that show a type-name subtitle below the op name — detected by `IsState=true`
   on any input or output pin).
@@ -180,10 +202,21 @@ If the bridge was loaded as binary (lib/net8.0 dll), a vvvv restart is needed af
   defaults to `visibility='default'` (hi-level only). Nodes like `Cast` (advanced) or
   `Create (BezierKnot - Advanced)` need `visibility='advanced'` or `visibility='all'` in search,
   OR use `get_node_details_live`/`batch_lookup_nodes_live` which always search all tiers.
+  **Zero-result fallback**: when a search with default visibility returns 0 results, the bridge
+  automatically re-searches across all tiers and returns those results (with `visibility` field
+  showing the tier). So `search_nodes_live("Cast")` will return the Cast node even without
+  `visibility='advanced'`.
 - **Live search uses word-boundary matching**: `StartsAtWordBoundary` in `LiveNodeCatalog`
   prevents acronym false-positives (e.g. "LFO" no longer matches "Se**lfo**rParentDefinition").
   Scores only when the term starts at index 0, or after ' '/'.'/'('/')' /'_'/'-' in the text.
   Multi-term queries (e.g. "Create BezierKnot") penalise partial matches proportionally.
+- **`build_patch` node resolution uses `includeHidden=true`**: Cast, Create (BezierKnot), and other
+  advanced/experimental nodes resolve correctly in `build_patch` without pre-search. Use
+  `skipUnresolvable:true` to place all resolvable nodes even when some names are unknown —
+  unresolved ones appear in `skippedNodes` in the response (not a hard failure).
+- **`"Name (TypeHint)"` convention**: `build_patch` and `get_node_details_live` resolve
+  `"Split (BezierSegment)"` → `Split` in `Math.BezierSegment`, `"Create (BezierKnot)"` → `Create`
+  in `Math.BezierKnot - Advanced`. The parenthetical is a category-hint, not a variant name.
 
 ## Licensing
 
