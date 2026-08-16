@@ -1312,8 +1312,8 @@ public class PatchBuilderService
 
         var elemId = elements
             .Select(e => e.Attribute("Id")?.Value)
-            .Where(id => id != null)
-            .ToHashSet(StringComparer.Ordinal)!;
+            .OfType<string>()           // filters nulls AND narrows to string (not string?)
+            .ToHashSet(StringComparer.Ordinal);
 
         // ── Parse existing Bounds for width and height ────────────────────────
         var widthOf  = new Dictionary<string, int>(StringComparer.Ordinal);
