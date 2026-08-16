@@ -20,14 +20,16 @@ public class PatchBuildTools
         "Resolves every node against the live vvvv registry (exact pins + types) or the offline catalog, " +
         "adds missing NuGet dependencies, declares all pins, auto-layouts by dataflow, wires all links " +
         "(pin groups auto-index: 'Child' → 'Child 2'), sets values, saves once, reloads in vvvv and reports compile errors. " +
+        "Pre-validates the spec and AUTO-FIXES correctable issues (e.g. inserts missing RootScene, catches radians/cycles errors). " +
         "Spec is a JSON object: { filePath, nodes: [{ key, name, category?, package?, kind?, bounds?, values? {pin:val} }], " +
-        "pads: [{ key, type, value?, bounds? }], links: [{ from, to }], verify?, open?, verbosity?, skipUnresolvable? }. " +
+        "pads: [{ key, type, value?, bounds? }], links: [{ from, to }], verify?, open?, verbosity?, skipUnresolvable?, autoFix? }. " +
         "Link endpoints: 'key.Pin Name', 'key' (first output/input), or an existing 22-char pin id from read_patch " +
         "— so a new subgraph can be wired INTO the existing patch in the same call. " +
         "Nodes are looked up by name; add 'category' when ambiguous (e.g. 'Box' in 'Stride.Models'). " +
         "Use 'Name (TypeHint)' convention to specify type-context nodes: e.g. 'Split (BezierSegment)' finds Split in Math.BezierSegment, 'Create (BezierKnot)' finds Create in Math.BezierKnot. " +
         "Node resolution always searches all visibility tiers (default + advanced + experimental) — no need to pre-search. " +
         "Set skipUnresolvable:true to place all resolvable nodes even if some names are not found (unresolved ones appear in 'skippedNodes' in the response). " +
+        "autoFix (default true): auto-applies correctable fixes like inserting RootScene; result shows 'autoFixesApplied'. Set false to get error details instead. " +
         "Example: { filePath: 'C:/x/foo.vl', nodes: [ {key:'lfo', name:'LFO', category:'Animation'}, {key:'box', name:'Box', category:'Stride.Models'} ], links: [ {from:'lfo.Output', to:'box.Transformation'} ] }")]
     public async Task<object> BuildPatch(
         [Description("JSON build spec (see tool description). nodes:[] with only links is valid — batch-connects existing pins.")] string spec)

@@ -29,9 +29,9 @@ internal static class ServerInstructions
         "Width = max(pin_width, text_width+12) where pin_width=5+20*(n-1), n=max(effIn,effOut). " +
         "Stateful process nodes=ProcessAppFlag, stateless operations=OperationCallFlag. " +
         "Pin groups auto-index (Child→Child 2). State outputs and Node Context are hidden by default.\n" +
-        "ANGLES: ALL vvvv angles are in cycles (0..1 = full 360°) unless a specific node explicitly states radians. " +
-        "NEVER use CyclesToRadians or multiply by 2π/π — it is wrong for '3D.Transform' nodes. " +
-        "Only '3D.Matrix' nodes (RotationX/Y/Z, Rotation (Vector3)) take radians; every other rotation node uses cycles.\n" +
+        "ANGLES: ALL vvvv angles are in CYCLES (0..1 = full 360°). Both 3D.Transform and 3D.Matrix rotation nodes use cycles. " +
+        "NEVER multiply by 2π or convert to radians — vvvv handles cycles natively everywhere. " +
+        "LFO.Phase outputs 0..1 — wire directly to any rotation input.\n" +
         "VALUES: Multi-component values MUST use space after comma: '1, 1, 1' not '111' or '1,1,1'. " +
         "Wrong separators cause vvvv to misparse the value. Same for RGBA: '1, 0, 0, 1' not '1001'. " +
         "A Vector3 IOBox outputs Vector3 — it CANNOT connect to Float32 component pins (X, Y, Z of a Vector (Join)). " +
@@ -66,11 +66,11 @@ internal static class ServerInstructions
         "STATE vs OUTPUT: Every process node has a 'state output' (e.g. PBRMaterial outputs both 'State Output: PBRMaterial' and 'Output: Material'). " +
         "Always use the typed OUTPUT pin (.Output : Material) to feed downstream nodes like Box.Material. " +
         "The State Output is for direct instance manipulation, not for passing to other nodes. " +
-        "ANGLE UNITS — two systems: " +
-        "'3D.Transform' nodes (Rotate, Rotation (Successive), TransformSRT) take angles in CYCLES (0..1 = full turn) — wire LFO.Phase directly. " +
-        "'3D.Matrix' nodes (RotationX/Y/Z, Rotation (Vector3)) take angles in RADIANS — multiply LFO.Phase by TwoPI first. " +
+        "ANGLE UNITS: All rotation nodes in vvvv use CYCLES (0..1 = full turn). " +
+        "Both '3D.Transform' (Rotate, Rotation (Successive), TransformSRT) and '3D.Matrix' (RotationX/Y/Z, Rotation (Vector3)) " +
+        "use cycles — wire LFO.Phase or any 0..1 value directly. NEVER convert to radians. " +
         "For continuous rotation prefer 'Rotation (Successive) [3D.Transform]' with values {\"Angular Delta\":\"0, 0, 0.003\"} (Z-axis, ~1 rpm). No LFO needed. " +
-        "For LFO-driven one-shot rotation use 'Rotate [3D.Transform]' (Rotation:Vector3 in cycles) — NOT Rotation[3D.Matrix]. " +
+        "For LFO-driven rotation use 'Rotate [3D.Transform]' (Rotation:Vector3 in cycles). " +
         "ERROR RECOVERY: When build_patch produces compile errors, use remove_node on the wrong nodes in the SAME file, then re-run build_patch. " +
         "Never create a new file to work around errors — it breaks the document ID and ReloadAsync won't match. " +
         "Read vl-common-graphs for exact Stride pin names before building any Stride scene.\n" +

@@ -61,7 +61,8 @@ internal class McpSseServer
                 {
                     protocolVersion = "2024-11-05",
                     capabilities    = new { tools = new { listChanged = false } },
-                    serverInfo      = new { name = "vvvv-mcp-bridge", version = BridgeVersion.Current }
+                    serverInfo      = new { name = "vvvv-mcp-bridge", version = BridgeVersion.Current },
+                    instructions    = BridgeInstructions.Text
                 },
                 "tools/list"   => new { tools = ToolSchemas.LiveEditorTools },
                 "tools/call"   => HandleToolCall(params_),
@@ -150,7 +151,8 @@ internal class McpSseServer
                 {
                     protocolVersion = "2024-11-05",
                     capabilities    = new { tools = new { listChanged = false } },
-                    serverInfo      = new { name = "vvvv-mcp-bridge", version = BridgeVersion.Current }
+                    serverInfo      = new { name = "vvvv-mcp-bridge", version = BridgeVersion.Current },
+                    instructions    = BridgeInstructions.Text
                 },
                 "tools/list"   => new { tools = ToolSchemas.LiveEditorTools },
                 "tools/call"   => HandleToolCall(params_),
@@ -242,8 +244,8 @@ internal static class ToolSchemas
 
         // ── Shared Core tools (same implementations as the external MCP server) ──
         Tool("build_patch",
-            "Build a whole connected subgraph in ONE call: resolves nodes against the live vvvv registry (exact pins+types), adds NuGet deps, declares pins with correct visibility, auto-layouts, wires links (pin groups auto-index; endpoints accept 'key.Pin' or existing pin IDs from read_patch), saves, reloads, reports compile errors. If the target file doesn't exist yet (new unsaved sketch), the bridge saves it first so vvvv's document ID is preserved (result: savedFirst:true). THE primary way to create patch content.",
-            new { spec = Prop("string", "JSON build spec: { filePath, nodes:[{key,name,category?,package?,kind?,bounds?,values?}], pads:[{key,type,value?,bounds?}], links:[{from,to}], verify?, open?, verbosity? }") },
+            "Build a whole connected subgraph in ONE call: resolves nodes against the live vvvv registry (exact pins+types), adds NuGet deps, declares pins with correct visibility, auto-layouts, wires links (pin groups auto-index; endpoints accept 'key.Pin' or existing pin IDs from read_patch), saves, reloads, reports compile errors. Pre-validates the spec and AUTO-FIXES correctable issues (inserts missing RootScene, catches radians/cycles errors, warns about PBR without light). If the target file doesn't exist yet (new unsaved sketch), the bridge saves it first so vvvv's document ID is preserved (result: savedFirst:true). THE primary way to create patch content.",
+            new { spec = Prop("string", "JSON build spec: { filePath, nodes:[{key,name,category?,package?,kind?,bounds?,values?}], pads:[{key,type,value?,bounds?}], links:[{from,to}], verify?, open?, verbosity?, autoFix? }") },
             ["spec"]),
         Tool("search_nodes_live",
             "Search the LIVE node registry of this vvvv instance — exact pins, real types, only nodes actually placeable now.",

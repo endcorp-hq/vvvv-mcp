@@ -117,7 +117,10 @@ public class PluginGeneratorService
 
                 var returnStatement = outputs.Count == 1 ? $"        return default({outputType});" : "        // TODO: implement";
 
-                return $"namespace {namespaceName};\n" +
+                return $"// ImportAsIs: strip the namespace prefix so nodes land in the '{namespaceName}' category.\n" +
+                       $"[assembly: ImportAsIs(Namespace = \"{namespaceName}\", Category = \"{namespaceName}\")]\n" +
+                       "\n" +
+                       $"namespace {namespaceName};\n" +
                        "\n" +
                        $"public static class {name}Nodes\n" +
                        "{\n" +
@@ -160,7 +163,10 @@ public class PluginGeneratorService
             : "    // For examples: https://thegraybook.vvvv.org/reference/extending/writing-nodes.html#examples\n";
 
         // Build [ProcessNode] decorated class
-        return $"namespace {namespaceName};\n" +
+        return $"// ImportAsIs: strip the namespace prefix so nodes land in the '{namespaceName}' category.\n" +
+               $"[assembly: ImportAsIs(Namespace = \"{namespaceName}\", Category = \"{namespaceName}\")]\n" +
+               "\n" +
+               $"namespace {namespaceName};\n" +
                "\n" +
                "[ProcessNode]\n" +
                $"public class {name}\n" +
@@ -202,7 +208,10 @@ public class PluginGeneratorService
         string outputType,
         string summaryXml)
     {
-        return $"namespace {namespaceName};\n" +
+        return $"// ImportAsIs: strip the namespace prefix so nodes land in the '{namespaceName}' category.\n" +
+               $"[assembly: ImportAsIs(Namespace = \"{namespaceName}\", Category = \"{namespaceName}\")]\n" +
+               "\n" +
+               $"namespace {namespaceName};\n" +
                "\n" +
                $"public static class {name}Nodes\n" +
                "{\n" +

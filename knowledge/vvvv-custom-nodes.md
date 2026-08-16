@@ -18,7 +18,7 @@ What `[ProcessNode]` DOES:
 What `[ProcessNode]` does NOT do:
 
 - It does NOT make a class visible to vvvv. Visibility comes from the C# `public` access modifier plus an `[assembly: ImportAsIs/ImportNamespace/ImportType]` attribute. See vvvv-node-libraries for the import rules.
-- It does NOT hide internal helpers. If a helper is `public`, it's a node — period. Use `internal` to hide.
+- It does NOT hide internal helpers. If a helper is `public` and its namespace is imported, it's a node. To hide one: make it `internal` (removes it from VL entirely), or keep it public and tag it `[Smell(SymbolSmell.Internal)]` / `[Smell(SymbolSmell.Hidden)]` (stays usable as a pin type, just isn't browsable). See advanced.md → *Smell Attribute*.
 - It does NOT change pin generation. Pin generation is driven by the `Update()` method signature for `[ProcessNode]` classes, and by public method/property signatures for non-`[ProcessNode]` classes.
 
 **When to use `[ProcessNode]`:** the class needs frame-by-frame updates, persistent state between frames, or `IDisposable` cleanup. **When to skip `[ProcessNode]`:** stateless utility classes, value types, static helper methods — leaving the attribute off avoids the per-frame `Update()` ceremony, and the public methods become operation nodes automatically.
@@ -119,6 +119,19 @@ public class ParticleSystem
 ```
 
 Alternative: return `this` from a method to expose the instance.
+
+⚠️ **`HasStateOutput` also un-hides the class and all its public members as individual nodes.**
+`ImportedSymbol.GetSmell()` adds `SymbolSmell.Hidden` to the *type* whenever a
+`ProcessNodeAttribute` is present and `HasStateOutput == false` — which is why a normal
+`[ProcessNode]` class shows up as exactly one node and its `Update`/`Dispose`/properties do
+not clutter the browser. Flipping `HasStateOutput = true` removes that automatic `Hidden`,
+so the type entry plus every public member reappears as browsable nodes.
+
+If you need the state output but not the member spam, either add
+`[Smell(SymbolSmell.Advanced)]` to the noisy members, or avoid `HasStateOutput` entirely by
+giving `Update()` an explicit `out` parameter for the thing downstream nodes need. Note that
+switching an existing node away from `HasStateOutput` is a **breaking change** — saved patches
+reference the pin as `Kind="StateOutputPin"` and will red-node.
 
 ### Pin Visibility
 
@@ -407,7 +420,7 @@ For starter templates, see [templates/](templates/).
 
 ## Contents
 - FragmentSelection (explicit control over node operations)
-- Smell Attribute (internal/experimental nodes)
+- Smell Attribute (aspects from C#: Advanced / Internal / Hidden / Experimental)
 - Dynamic Enums (runtime-updating dropdowns)
 - Settings / Split() Pattern (JSON + vvvv pin control)
 - Pin Name Derivation (camelCase to pin names)
@@ -432,12 +445,49 @@ public sealed class RenderWindow : IDisposable
 
 Only methods marked `[Fragment]` are exposed. Without `FragmentSelection.Explicit`, all public methods become node operations.
 
-## Smell Attribute (Internal/Experimental Nodes)
+## Smell Attribute — aspects from C#
+
+`[Smell]` is how you apply a vvvv **aspect** (Advanced / Internal / Hidden / Experimental /
+Obsolete / Adaptive) to an imported C# symbol. It is the per-symbol equivalent of naming a
+category segment `Advanced`.
 
 ```csharp
-[Smell(SymbolSmell.Internal)]       // Hidden from public node browser
-[Smell(SymbolSmell.Experimental)]   // Shown with experimental warning
+using VL.Core;          // SymbolSmell
+using VL.Core.Import;   // SmellAttribute  ← NOT VL.Core.CompilerServices
+
+[ProcessNode]
+[Smell(SymbolSmell.Internal)]
+public sealed class SkiaRendererNode : IDisposable { /* ... */ }
 ```
+
+> ⚠️ There are two `SmellAttribute` types. Use **`VL.Core.Import.SmellAttribute`**.
+> `VL.Core.CompilerServices.SmellAttribute` is `[Obsolete(error: true)]` — binary
+> compatibility only, and a compile error if you reference it.
+
+`VL.Core.SymbolSmell` is a `[Flags]` enum; `[Smell]` is `AttributeTargets.All`:
+
+| Flag | Effect on the symbol |
+|---|---|
+| `Default` | normal |
+| `Advanced` | hidden until the user turns on the NodeBrowser's Advanced filter |
+| `Hidden` | never offered in the NodeBrowser |
+| `Internal` | only available inside the defining document / library |
+| `Experimental` | listed, flagged as unstable / WIP |
+| `Obsolete` | listed, flagged as deprecated |
+| `Adaptive` | enrolls the node in adaptive type dispatch |
+
+**Aspects filter the browser listing only.** The symbol is still imported, still usable as a
+pin type, and existing links, IOBoxes and saved patches keep resolving. That is what makes
+`Advanced` the right tool for enums and settings types the user configures via a pin but
+should never have to find in the browser — as opposed to `internal`, which removes the type
+from VL entirely and would break such a pin.
+
+`[Smell]` on a type does **not** cascade to its members. To cover a whole group in one
+declaration, put the keyword in the category or namespace instead — see
+vvvv-node-libraries → *Aspects from C#*.
+
+Real-world reference: `VL.StandardLibs/VL.Skia/src/SkiaRendererNode.cs` (`Internal`) and
+`FormBoundsNotification.cs` (`Experimental`).
 
 ## Dynamic Enums
 

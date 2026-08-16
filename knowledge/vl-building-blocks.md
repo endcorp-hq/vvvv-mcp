@@ -236,6 +236,14 @@ category `Primitive.Delegates`.
 - `[ProcessNode]` on a public class = stateful node: one instance per patch node, Update()
   each frame, NodeContext constructor injection, IDisposable cleanup, live reload.
 - Visibility of nodes comes from `public` + `[assembly: ImportAsIs]` (or ImportNamespace/ImportType).
+  **Importing is recursive** — `ImportNamespace("VL.Foo")` also imports every nested namespace
+  below it (VL.Foo.Bar, VL.Foo.Bar.Baz, …). Sub-namespaces are NOT a hiding place.
+  Resolution is **first-wins**, not longest-prefix: declare specific `ImportNamespace` entries
+  before broad ones, or they become dead code.
+  Per-type opt-out: `[Smell(SymbolSmell.Hidden)]` or `[Smell(SymbolSmell.Internal)]` from
+  **`VL.Core.Import`** (NOT `VL.Core.CompilerServices` — that one is `[Obsolete(error:true)]`).
+  `[ProcessNode]` without `HasStateOutput` auto-hides the class type (shows only the one node);
+  setting `HasStateOutput = true` un-hides the type and all public members as individual nodes.
 - `[Pin]` on parameters: Name, Visibility (Visible/Optional/Hidden/OnlyInspector), PinGroupKind.
 - Source workflow: reference .csproj → vvvv compiles via Roslyn, hot-reload on save
   (Dispose → fresh instance). Binary workflow: dotnet build + restart.

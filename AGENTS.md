@@ -19,6 +19,9 @@ verified against the live vvvv instance.
 Key services (VvvvMcp.Core/Services):
 - `PatchBuilderService` — `build_patch`: one-call subgraph builder (resolve → deps → pins →
   layout → links → save → reload → verify). THE primary write path.
+- `SpecValidator` — extensible pre-validation rules that run BEFORE build_patch writes anything.
+  Catches common mistakes (missing RootScene, type mismatches) and returns
+  actionable fix suggestions. Add new `ISpecValidationRule` implementations as patterns are found.
 - `NodeResolutionService` — live registry first (bridge `/api/nodes`), offline catalog fallback.
 - `PatchWriterService` / `PatchReaderService` — .vl XML read/write.
 - `SearchIndexService` — SQLite FTS5 (two-phase: AND then OR fallback). Schema version via
@@ -28,6 +31,10 @@ Key services (VvvvMcp.Core/Services):
 Bridge (VL.MCP.HDE/src):
 - `MCPBridgeServer.cs` — ProcessNode, REST routes, `IDisposable` (MUST release the listener
   on dispose or the port stays hostage across recompiles).
+- `McpSseServer.cs` — MCP JSON-RPC 2.0 server (Streamable HTTP POST `/mcp` + legacy SSE
+  `/mcp/sse`). Sends `BridgeInstructions.Text` in the `initialize` response — this is the
+  Tier-0 knowledge that bridge-connected LLMs (Open WebUI/kimi) need to produce working patches.
+  Keep `BridgeInstructions.cs` in sync with `ServerInstructions.cs` (the stdio equivalent).
 - `LiveNodeCatalog.cs` — live node snapshot from `NodeFactoryRegistry.Factories` (.NET nodes)
   + `LatestCompilation.DocumentsAndPackages → DefinedSymbols` (VL-defined nodes). Reflection
   over VL.Lang (no compile-time ref). Auto-rebuilds when the factory set changes.
@@ -120,13 +127,12 @@ Bridge (VL.MCP.HDE/src):
   for the file to appear, then loads it. This preserves the document ID so `ReloadAsync` matches. If the
   bridge is down, falls back to `CreateDocument()` with a fresh ID — the editor cannot match it; tell
   the user to save (Ctrl+S) first.
-- **Angle convention**: vvvv has TWO rotation systems with different units. `3D.Transform` category
-  nodes (`Rotate`, `Rotation (Successive)`, `TransformSRT`, `TransformR`) use **cycles (0..1 = full
-  360° turn)**. `3D.Matrix` category nodes (`RotationX/Y/Z`, `Rotation (Vector3)`) use **radians**.
-  LFO.Phase outputs 0..1 cycles — wire directly to `3D.Transform` nodes; multiply by
-  `TwoPI [Primitive.Float32]` only when using `3D.Matrix` nodes. Preferred idiom for continuous
-  rotation: `Rotation (Successive) [3D.Transform]` with `Angular Delta` in cycles (e.g.
-  `"0.003, 0, 0"` ≈ 1 rpm around X; `"0, 0, 0.003"` for Z). No LFO needed.
+- **Angle convention**: ALL rotation nodes in vvvv use **cycles (0..1 = full 360° turn)**.
+  Both `3D.Transform` category (`Rotate`, `Rotation (Successive)`, `TransformSRT`) and `3D.Matrix`
+  category (`RotationX/Y/Z`, `Rotation (Vector3)`) use cycles. NEVER convert to radians.
+  LFO.Phase outputs 0..1 cycles — wire directly to any rotation input.
+  Preferred idiom for continuous rotation: `Rotation (Successive) [3D.Transform]` with `Angular Delta`
+  in cycles (e.g. `"0.003, 0, 0"` ≈ 1 rpm around X; `"0, 0, 0.003"` for Z). No LFO needed.
 - **Pin default suppression**: `build_patch` automatically skips writing `DefaultValue` when the
   provided value equals the VL type-system default (Float32=0, Boolean=false, Integer32=0,
   Vector2=(0,0), Vector3=(0,0,0)). Setting these explicitly causes vvvv to render the pin enlarged

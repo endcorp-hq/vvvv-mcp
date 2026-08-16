@@ -218,10 +218,14 @@ internal class LiveNodeCatalog
         // Merge duplicates by FullName — prefer entries with optional/hidden pin metadata
         // (from the compilation-symbol path) over factory-path entries (which have no
         // IsOptional/IsHidden info). Break ties by richest description (most pins, real types).
+        // IMPORTANT: always prefer a visible node over an "internal"-visibility one — a
+        // compilation-symbol entry with Hidden/Internal smell and richer pin data must not
+        // shadow the factory-registry entry that carries the correct "default" visibility.
         var merged = nodes
             .GroupBy(n => n.FullName, StringComparer.OrdinalIgnoreCase)
             .Select(g => g
-                .OrderByDescending(n => n.Inputs.Count(p => p.IsOptional || p.IsHidden) + n.Outputs.Count(p => p.IsOptional || p.IsHidden))
+                .OrderBy(n => n.Visibility == "internal" ? 1 : 0)   // visible first
+                .ThenByDescending(n => n.Inputs.Count(p => p.IsOptional || p.IsHidden) + n.Outputs.Count(p => p.IsOptional || p.IsHidden))
                 .ThenByDescending(n => n.Inputs.Count + n.Outputs.Count)
                 .ThenByDescending(n => n.Inputs.Count(p => p.Type.Length > 0))
                 .First())
@@ -473,11 +477,17 @@ internal class LiveNodeCatalog
 
     /// <summary>
     /// Maps a raw VL Smell string to one of the 4 node browser visibility levels.
+    /// SymbolSmell is a [Flags] enum: Default=0, Obsolete=1, Experimental=2, Advanced=4,
+    /// Hidden=8, Internal=16, Adaptive=512. ToString() on a flags value gives comma-
+    /// separated names (e.g. "Advanced, Adaptive") so Contains() handles combinations.
     /// </summary>
     private static string ClassifyVisibility(string smell)
     {
         if (string.IsNullOrEmpty(smell) || smell == "Default" || smell == "None" || smell == "0")
             return "default";
+        // Internal/Hidden → not placeable / not offered in the node browser at all.
+        // These two smells are checked first because a combined "Hidden, Advanced" value
+        // must still map to "internal", not "advanced".
         if (smell.Contains("Internal", StringComparison.OrdinalIgnoreCase)
             || smell.Contains("Hidden", StringComparison.OrdinalIgnoreCase))
             return "internal";
@@ -489,6 +499,12 @@ internal class LiveNodeCatalog
         if (smell.Contains("Obsolete", StringComparison.OrdinalIgnoreCase)
             || smell.Contains("Deprecated", StringComparison.OrdinalIgnoreCase))
             return "obsolete";
+        // Adaptive (=512) enrolls a node in adaptive type dispatch but does NOT change its
+        // browser visibility — adaptive nodes (e.g. +, *, etc.) show normally in the default
+        // browser. Without this check, "Adaptive" would fall through to the "advanced" return
+        // below and incorrectly demote e.g. arithmetic operators from the default listing.
+        if (smell.Contains("Adaptive", StringComparison.OrdinalIgnoreCase))
+            return "default";
         // Unknown non-empty smell → treat as advanced (visible but not default)
         return "advanced";
     }

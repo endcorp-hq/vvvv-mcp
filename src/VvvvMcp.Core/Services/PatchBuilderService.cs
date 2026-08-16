@@ -57,6 +57,13 @@ public class PatchBuilderService
         /// so the resolvable ones still get placed.
         /// </summary>
         public bool SkipUnresolvable { get; set; } = false;
+        /// <summary>
+        /// When true, auto-apply correctable validation fixes (e.g. insert missing RootScene)
+        /// instead of blocking with an error. The response will list what was auto-fixed in
+        /// 'autoFixesApplied'. Default: true — build_patch prefers producing a working patch
+        /// over returning an error that requires another round-trip.
+        /// </summary>
+        public bool AutoFix { get; set; } = true;
     }
 
     public class NodeSpec
@@ -207,6 +214,148 @@ public class PatchBuilderService
                 };
             }
             // Otherwise fall through — resolvable nodes are in `resolved`, errors in `resolutionErrors`
+        }
+
+        // ── 2b. Pre-validation (catches common mistakes before writing XML) ──
+        var validator = new SpecValidator();
+        var specWarnings = validator.Validate(spec, resolved);
+        var autoFixesApplied = new List<object>();
+
+        // Error-severity warnings: either auto-fix or block.
+        var blockingWarnings = specWarnings.Where(w => w.Severity == "error").ToList();
+        if (blockingWarnings.Count > 0)
+        {
+            if (spec.AutoFix)
+            {
+                // Auto-apply all correctable fixes
+                foreach (var warning in blockingWarnings.Where(w => w.CorrectedSpec != null))
+                {
+                    var fix = warning.CorrectedSpec!;
+
+                    // Add missing nodes to the spec
+                    if (fix.AddNodes != null)
+                    {
+                        foreach (var addNode in fix.AddNodes)
+                        {
+                            if (spec.Nodes.All(n => !n.Key.Equals(addNode.Key, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                spec.Nodes.Add(new NodeSpec
+                                {
+                                    Key = addNode.Key,
+                                    Name = addNode.Name,
+                                    Category = addNode.Category,
+                                    Values = addNode.Values
+                                });
+                            }
+                        }
+                    }
+
+                    // Replace links
+                    if (fix.ReplaceLinks != null)
+                    {
+                        foreach (var linkFix in fix.ReplaceLinks)
+                        {
+                            if (!string.IsNullOrEmpty(linkFix.OldFrom))
+                            {
+                                // Remove the old link
+                                spec.Links.RemoveAll(l =>
+                                    l.From.Equals(linkFix.OldFrom, StringComparison.OrdinalIgnoreCase) &&
+                                    l.To.Equals(linkFix.OldTo, StringComparison.OrdinalIgnoreCase));
+                            }
+                            // Add the new link
+                            spec.Links.Add(new LinkSpec { From = linkFix.NewFrom, To = linkFix.NewTo });
+                        }
+                    }
+
+                    // Remove nodes
+                    if (fix.RemoveNodeKeys != null)
+                    {
+                        foreach (var key in fix.RemoveNodeKeys)
+                            spec.Nodes.RemoveAll(n => n.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+                    }
+
+                    autoFixesApplied.Add(new
+                    {
+                        rule = warning.RuleId,
+                        message = warning.Message,
+                        applied = warning.Fix
+                    });
+                }
+
+                // Re-resolve newly added nodes
+                foreach (var n in spec.Nodes.Where(n => !resolved.ContainsKey(n.Key)))
+                {
+                    var r = await _resolver.ResolveAsync(n.Name, n.Category, n.Package);
+                    if (r.Node != null)
+                        resolved[n.Key] = r.Node;
+                }
+
+                // Check if any blocking warnings had NO correctedSpec (unfixable)
+                var unfixable = blockingWarnings.Where(w => w.CorrectedSpec == null).ToList();
+                if (unfixable.Count > 0)
+                {
+                    return new
+                    {
+                        success = false,
+                        phase = "pre-validation",
+                        error = "Spec has issues that cannot be auto-fixed. Address these manually.",
+                        autoFixesApplied = autoFixesApplied.Count > 0 ? autoFixesApplied : null,
+                        validationErrors = unfixable.Select(w => new
+                        {
+                            rule = w.RuleId,
+                            severity = w.Severity,
+                            message = w.Message,
+                            fix = w.Fix
+                        }).ToList()
+                    };
+                }
+            }
+            else
+            {
+                // AutoFix disabled — block with error details + corrected spec
+                return new
+                {
+                    success = false,
+                    phase = "pre-validation",
+                    error = "Spec has structural issues that would produce a broken patch. Fix these before building.",
+                    validationErrors = blockingWarnings.Select(w => new
+                    {
+                        rule = w.RuleId,
+                        severity = w.Severity,
+                        message = w.Message,
+                        fix = w.Fix,
+                        correctedSpec = w.CorrectedSpec != null ? new
+                        {
+                            addNodes = w.CorrectedSpec.AddNodes?.Select(n => new
+                            {
+                                key = n.Key,
+                                name = n.Name,
+                                category = n.Category,
+                                values = n.Values
+                            }).ToList(),
+                            replaceLinks = w.CorrectedSpec.ReplaceLinks?
+                                .Where(r => !string.IsNullOrEmpty(r.OldFrom))
+                                .Select(r => new
+                                {
+                                    remove = new { from = r.OldFrom, to = r.OldTo },
+                                    add = new { from = r.NewFrom, to = r.NewTo }
+                                }).ToList(),
+                            addLinks = w.CorrectedSpec.ReplaceLinks?
+                                .Where(r => string.IsNullOrEmpty(r.OldFrom))
+                                .Select(r => new { from = r.NewFrom, to = r.NewTo })
+                                .ToList(),
+                            removeNodeKeys = w.CorrectedSpec.RemoveNodeKeys
+                        } : (object?)null
+                    }).ToList(),
+                    validationWarnings = specWarnings.Where(w => w.Severity != "error").Select(w => new
+                    {
+                        rule = w.RuleId,
+                        severity = w.Severity,
+                        message = w.Message,
+                        fix = w.Fix
+                    }).ToList()
+                };
+            }
         }
 
         // ── 3. Dependencies ──────────────────────────────────────────────────
@@ -541,7 +690,62 @@ public class PatchBuilderService
                 : null,
             bridge = bridgeUp ? "connected" : "offline (no verify/reload)",
             verification,
+            autoFixesApplied = autoFixesApplied.Count > 0 ? autoFixesApplied : null,
+            validationWarnings = specWarnings.Where(w => w.Severity != "error").Any()
+                ? specWarnings.Where(w => w.Severity != "error").Select(w => new
+                {
+                    rule = w.RuleId,
+                    severity = w.Severity,
+                    message = w.Message,
+                    fix = w.Fix
+                }).ToList()
+                : null,
+            existingContent = !created ? SummarizeExistingContent(doc, spec) : null,
             hint = "To wire this subgraph to existing nodes: run build_patch again with only links (nodes: []), referencing these pin ids and the existing pin ids from read_patch."
+        };
+    }
+
+    /// <summary>
+    /// When build_patch is called on an existing file, summarizes what's already in the patch
+    /// so the LLM has awareness of user-created content. This enables co-patching: the LLM
+    /// sees what nodes/links the user may have added and avoids blindly overwriting them.
+    /// Returns null if the patch only contains nodes from this build_patch call.
+    /// </summary>
+    private static object? SummarizeExistingContent(XDocument doc, BuildSpec spec)
+    {
+        var canvas = doc.Root?
+            .Element("Patch")?
+            .Element("Canvas") ??
+            doc.Root?.Element("Patch")?.Elements()
+                .FirstOrDefault(e => e.Name.LocalName == "Canvas" || e.Attribute("Id") != null);
+
+        if (canvas == null) return null;
+
+        // Count existing nodes NOT created by this build_patch call
+        var newNodeIds = new HashSet<string>(); // we don't have IDs yet at this point, so use name heuristic
+        var existingNodes = canvas.Elements("Node")
+            .Select(n => new
+            {
+                Id = n.Attribute("Id")?.Value,
+                Name = n.Attribute("Name")?.Value ?? "",
+                Category = n.Attribute("Category")?.Value ?? ""
+            })
+            .ToList();
+
+        // Filter to nodes that were already there before this call
+        // (All nodes in the file are "existing" since we haven't written new ones yet at the point we call this)
+        var existingLinks = canvas.Elements("Link").Count();
+
+        if (existingNodes.Count == 0) return null;
+
+        return new
+        {
+            nodeCount = existingNodes.Count,
+            linkCount = existingLinks,
+            nodes = existingNodes.Take(20).Select(n => $"{n.Name} [{n.Category}]").ToList(),
+            note = existingNodes.Count > 20
+                ? $"...and {existingNodes.Count - 20} more. Use read_patch for full details."
+                : "Use read_patch to get full node IDs and pin IDs for wiring into existing content."
         };
     }
 

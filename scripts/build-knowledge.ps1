@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds the vvvv-mcp knowledge base from git submodules.
 

@@ -13,13 +13,12 @@ Node notation: `Name [Category]`. Link notation: `A.Output → B.Input`.
 ## Stride 3D
 
 ### Angle units — CRITICAL
-vvvv has **two rotation systems** with different angle conventions:
-- **`3D.Transform` category** — high-level, vvvv-native. Angles are in **cycles (0..1 = full turn)**.
-  Examples: `Rotate`, `Rotation (Successive)`, `TransformSRT`, `TransformR`.
-  LFO.Phase outputs 0..1 → wire directly to these nodes. **Never multiply by 2π or τ.**
-- **`3D.Matrix` category** — low-level Stride matrix math. Angles are in **radians**.
-  Examples: `RotationX`, `RotationY`, `RotationZ (Angle)`, `Rotation (Vector3) (Pitch Yaw Roll)`.
-  Use `TwoPI [Primitive.Float32]` × LFO.Phase when you must use these nodes.
+ALL rotation nodes in vvvv use **cycles (0..1 = full turn)**. This applies to both:
+- **`3D.Transform` category** — `Rotate`, `Rotation (Successive)`, `TransformSRT`, `TransformR`.
+- **`3D.Matrix` category** — `RotationX`, `RotationY`, `RotationZ`, `Rotation (Vector3)`.
+
+LFO.Phase outputs 0..1 → wire directly to any rotation input. **Never multiply by 2π or τ.**
+There is no radians conversion needed anywhere in vvvv.
 
 **Preferred pattern for continuous rotation** — use `Rotation (Successive) [3D.Transform]` with
 `Angular Delta` set to a small cycle value (e.g. `"0.003, 0, 0"` ≈ 1 rpm around X axis).
@@ -36,7 +35,7 @@ LFO [Animation].Phase → Vector (Join) [3D.Vector3].Z
 Vector (Join).Output → Rotate [3D.Transform].Rotation
 Rotate.Output → Box.Transformation
 ```
-Do NOT use `Rotation (Vector3) [3D.Matrix]` (radians) with LFO unless you multiply by TwoPI.
+Both `3D.Transform` and `3D.Matrix` rotation nodes work the same way — cycles everywhere.
 
 ### P1. Basic 3D scene (52 help patches contain all 4 core nodes)
 ```
