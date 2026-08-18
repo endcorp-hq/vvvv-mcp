@@ -10,7 +10,23 @@ using VvvvMcp.Core.Services;
 
 var appVersion = GetAppVersion();
 
-if (args.Length > 0)
+// ── Serve-mode argument parsing (scan all args so --port can appear anywhere) ─
+var serveMode = false;
+var servePort = 7124;
+
+for (int i = 0; i < args.Length; i++)
+{
+    if (args[i] is "--serve" or "serve")
+    {
+        serveMode = true;
+    }
+    else if (args[i] is "--port" or "-p" && i + 1 < args.Length)
+    {
+        if (int.TryParse(args[++i], out var p)) servePort = p;
+    }
+}
+
+if (!serveMode && args.Length > 0)
 {
     switch (args[0].ToLowerInvariant())
     {
@@ -55,22 +71,27 @@ builder.Services.AddSingleton<BridgeClientService>();
 builder.Services.AddSingleton<NodeResolutionService>();
 builder.Services.AddSingleton<PatchBuilderService>();
 
-builder.Services
-    .AddMcpServer(options =>
-    {
-        options.ServerInfo = new()
+// In stdio mode (default) add the MCP server with its stdio transport.
+// In --serve mode we only need the DI container — no MCP transport required.
+if (!serveMode)
+{
+    builder.Services
+        .AddMcpServer(options =>
         {
-            Name    = "vvvv-mcp",
-            Version = appVersion
-        };
-        // Tier-0 knowledge: injected ONCE at MCP initialize, always in context,
-        // zero per-turn cost. Keep it dense — every token here is permanent.
-        options.ServerInstructions = ServerInstructions.Text;
-    })
-    .WithStdioServerTransport()
-    .WithToolsFromAssembly()
-    .WithResourcesFromAssembly()
-    .WithPromptsFromAssembly();
+            options.ServerInfo = new()
+            {
+                Name    = "vvvv-mcp",
+                Version = appVersion
+            };
+            // Tier-0 knowledge: injected ONCE at MCP initialize, always in context,
+            // zero per-turn cost. Keep it dense — every token here is permanent.
+            options.ServerInstructions = ServerInstructions.Text;
+        })
+        .WithStdioServerTransport()
+        .WithToolsFromAssembly()
+        .WithResourcesFromAssembly()
+        .WithPromptsFromAssembly();
+}
 
 var host = builder.Build();
 
@@ -192,6 +213,27 @@ if (bridgeAvailable)
 else
     logger.LogInformation("No vvvv bridge detected (live tools will report 'not connected' until VL.MCPHDE.vl is loaded in vvvv)");
 
+// ── Serve mode: start HTTP OpenAPI server instead of waiting on stdio ─────────
+
+if (serveMode)
+{
+    var tools        = ToolReflector.Discover(Assembly.GetExecutingAssembly());
+    var serverLogger = host.Services.GetRequiredService<ILogger<OpenApiServer>>();
+    using var apiServer = new OpenApiServer(host.Services, tools, servePort, serverLogger);
+
+    if (!apiServer.Start())
+    {
+        logger.LogError("Failed to start OpenAPI server. Exiting.");
+        return;
+    }
+
+    // Keep the host running (and logging) until Ctrl+C / SIGTERM
+    await host.RunAsync();
+    return;
+}
+
+// ── Stdio mode: run the MCP server (blocks until process exits) ────────────────
+
 await host.RunAsync();
 
 // ── Help text ─────────────────────────────────────────────────────────────────
@@ -202,10 +244,25 @@ static void PrintHelp()
         vvvv-mcp — MCP server for vvvv gamma
 
         Usage:
-          vvvv-mcp               Start MCP server (stdio, for use by MCP clients)
-          vvvv-mcp --setup       Configure MCP clients (Claude Desktop, Cursor, VS Code)
-          vvvv-mcp --version     Print version
-          vvvv-mcp --help        Show this help
+          vvvv-mcp                    Start MCP server (stdio, for use by MCP clients)
+          vvvv-mcp --serve            Start OpenAPI HTTP server (for hosted Open WebUI)
+          vvvv-mcp --serve --port N   Start OpenAPI server on port N (default: 7124)
+          vvvv-mcp --setup            Configure MCP clients (Claude Desktop, Cursor, VS Code)
+          vvvv-mcp --version          Print version
+          vvvv-mcp --help             Show this help
+
+        OpenAPI mode:
+          Exposes all tools as REST endpoints. Serve the spec to Open WebUI:
+            GET  /openapi.json          OpenAPI 3.1 spec (base URL inferred from Host header)
+            POST /tools/{name}          Invoke a tool (JSON body = named arguments)
+            GET  /tools                 List all available tools
+            GET  /health                Server health check
+
+          Connect hosted Open WebUI (Docker):
+            http://host.docker.internal:7124/openapi.json
+
+          If binding to all interfaces fails (Windows), run as administrator or:
+            netsh http add urlacl url="http://+:7124/" user="NT AUTHORITY\Everyone"
 
         Install (requires .NET 8 SDK):
           dotnet tool install -g vvvv-mcp

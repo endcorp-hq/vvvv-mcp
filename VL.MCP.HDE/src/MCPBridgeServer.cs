@@ -213,6 +213,42 @@ internal static class BridgeVersion
                 return;
             }
 
+            // ── CORS preflight for OpenAPI routes ─────────────────────────────────────
+            // OPTIONS to /mcp is handled above; this covers /openapi.json and /tools/*.
+            if (method == "OPTIONS")
+            {
+                response.AddHeader("Access-Control-Allow-Origin",  "*");
+                response.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+                response.AddHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+                response.StatusCode = 204;
+                return; // finally block closes the response
+            }
+
+            // ── OpenAPI compatibility layer ───────────────────────────────────────────
+            // Exposes all bridge tools via OpenAPI 3.1 so hosted Open WebUI instances
+            // can connect as an "OpenAPI tool server" instead of using Streamable HTTP MCP.
+            // Base URL is inferred from the Host request header, so Docker clients that
+            // access via host.docker.internal get the correct server URL in the spec.
+
+            if (method == "GET" && path == "/openapi.json")
+            {
+                var hostHeader = request.Headers["Host"] ?? $"localhost:{_currentPort}";
+                var spec = BuildOpenApiSpec($"http://{hostHeader}");
+                WriteRaw(response, spec, "application/json; charset=utf-8");
+                return;
+            }
+
+            // POST /tools/{name} — invoke any tool; body is the JSON argument object.
+            // Uses the same Dispatch() path as MCP tools/call, so all tools work identically.
+            if (method == "POST" && path.StartsWith("/tools/", StringComparison.Ordinal))
+            {
+                var toolName   = path["/tools/".Length..].Trim('/');
+                var body       = ReadBody(request);
+                var toolResult = Dispatch(toolName, string.IsNullOrWhiteSpace(body) ? "{}" : body);
+                WriteRaw(response, toolResult, "application/json");
+                return;
+            }
+
             // ── Chat placeholder / redirect ──
             if (path == "/chat" && method == "GET")
             {
@@ -1459,6 +1495,16 @@ internal static class BridgeVersion
         response.OutputStream.Write(json, 0, json.Length);
     }
 
+    /// <summary>Write a pre-serialized string body (e.g. OpenAPI spec, Dispatch result).</summary>
+    private static void WriteRaw(HttpListenerResponse response, string content, string contentType)
+    {
+        var bytes = Encoding.UTF8.GetBytes(content);
+        response.ContentType     = contentType;
+        response.AddHeader("Access-Control-Allow-Origin", "*");
+        response.ContentLength64 = bytes.Length;
+        response.OutputStream.Write(bytes, 0, bytes.Length);
+    }
+
     private void Stop()
     {
         _cts?.Cancel();
@@ -1645,7 +1691,84 @@ internal static class BridgeVersion
         return info;
     }
 
-    // ── MCP tool dispatch (used by McpSseServer) ──────────────────────────────
+    // ── MCP tool dispatch (used by McpSseServer and OpenAPI handler) ─────────
+
+    /// <summary>
+    /// Generates an OpenAPI 3.1 spec for all bridge tools.
+    /// The spec's server URL is built from <paramref name="baseUrl"/> (taken from the HTTP
+    /// Host header), so Docker clients that reach the bridge via host.docker.internal get the
+    /// correct URL embedded rather than localhost.
+    /// </summary>
+    private string BuildOpenApiSpec(string baseUrl)
+    {
+        // Serialize LiveEditorTools to JSON and re-parse as JsonElement[] so the existing
+        // MCP inputSchema objects can be embedded verbatim in the OpenAPI paths.
+        var toolsJson = JsonSerializer.Serialize(ToolSchemas.LiveEditorTools, JsonOpts);
+        var tools     = JsonSerializer.Deserialize<JsonElement[]>(toolsJson)!;
+
+        var paths = new Dictionary<string, object>(tools.Length);
+
+        foreach (var tool in tools)
+        {
+            var name        = tool.GetProperty("name").GetString()!;
+            var desc        = tool.GetProperty("description").GetString()!;
+            var inputSchema = tool.GetProperty("inputSchema");
+
+            var hasRequired = inputSchema.TryGetProperty("required", out var req)
+                              && req.ValueKind == JsonValueKind.Array
+                              && req.GetArrayLength() > 0;
+
+            // OpenAPI path: reuse the MCP inputSchema directly as the request body schema.
+            paths[$"/tools/{name}"] = new
+            {
+                post = new
+                {
+                    operationId = name,
+                    summary     = desc.Length > 240 ? desc[..240].TrimEnd() + " …" : desc,
+                    description = desc,
+                    requestBody = new
+                    {
+                        required = hasRequired,
+                        content  = new Dictionary<string, object>
+                        {
+                            ["application/json"] = new { schema = inputSchema }
+                        }
+                    },
+                    responses = new Dictionary<string, object>
+                    {
+                        ["200"] = new
+                        {
+                            description = "Tool result",
+                            content     = new Dictionary<string, object>
+                            {
+                                ["application/json"] = new
+                                {
+                                    schema = new { type = "object" }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+        }
+
+        var spec = new
+        {
+            openapi = "3.1.0",
+            info    = new
+            {
+                title       = "vvvv-mcp Bridge",
+                version     = BridgeVersion.Current,
+                // BridgeInstructions.Text is the same Tier-0 knowledge injected in the MCP
+                // initialize response; embedding it here gives hosted LLMs the same context.
+                description = BridgeInstructions.Text
+            },
+            servers = new[] { new { url = baseUrl, description = "vvvv-mcp bridge (inside vvvv)" } },
+            paths
+        };
+
+        return JsonSerializer.Serialize(spec, new JsonSerializerOptions { WriteIndented = true });
+    }
 
     private string Dispatch(string toolName, string paramsJson)
     {
