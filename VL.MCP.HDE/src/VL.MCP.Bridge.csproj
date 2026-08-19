@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
@@ -16,10 +16,44 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Shared MCP services (patch builder, node resolution) — pure .NET 8, no vvvv runtime dep.
-         SearchIndexService/SQLite are NOT instantiated inside vvvv (live registry is used instead). -->
+    <!-- Shared MCP services (patch builder, node resolution, knowledge, templates, generators,
+         SQLite FTS5 search). All services now fully instantiated in-process so chat/OWUI gets
+         exactly the same tool set as the external stdio server. -->
     <ProjectReference Include="..\..\src\VvvvMcp.Core\VvvvMcp.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Ship knowledge docs, templates, and (optional) offline node catalog alongside the
+         bridge DLL so InProcessTools can load them at runtime from the assembly directory.
+         The SQLite search index (vvvv-bridge-search.db) is rebuilt on every startup and is
+         NOT shipped — it lives alongside the knowledge/ folder and is .gitignored. -->
+    <Content Include="..\..\knowledge\**\*"
+             CopyToOutputDirectory="PreserveNewest"
+             Link="knowledge\%(RecursiveDir)%(Filename)%(Extension)"
+             Condition="Exists('..\..\knowledge')" />
+    <Content Include="..\..\VVVVNodeAnalyzer\output\vvvv_nodes_mcp.json"
+             CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('..\..\VVVVNodeAnalyzer\output\vvvv_nodes_mcp.json')" />
+  </ItemGroup>
+
+  <!-- Copy knowledge/ into VL.MCP.HDE/ so it is available in editable-packages mode.
+       In that mode vvvv hot-compiles the source via Roslyn; the assembly lands in a temp
+       dir and the MSBuild Content-copy items above never run.  InProcessTools finds
+       knowledge/ one directory up from its own source file (VL.MCP.HDE/src/ → ../knowledge/).
+       These files are .gitignored — run 'dotnet build' once to populate them. -->
+  <Target Name="CopyKnowledgeToHdeDir" AfterTargets="Build">
+    <ItemGroup>
+      <_HdeKnowledgeFiles Include="..\..\knowledge\**\*"
+                          Condition="Exists('..\..\knowledge')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_HdeKnowledgeFiles)"
+          DestinationFiles="@(_HdeKnowledgeFiles->'$(MSBuildProjectDirectory)\..\knowledge\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\..\VVVVNodeAnalyzer\output\vvvv_nodes_mcp.json"
+          DestinationFiles="$(MSBuildProjectDirectory)\..\vvvv_nodes_mcp.json"
+          SkipUnchangedFiles="true"
+          Condition="Exists('..\..\VVVVNodeAnalyzer\output\vvvv_nodes_mcp.json')" />
+  </Target>
 
   <ItemGroup>
     <Using Include="VL.Core" />

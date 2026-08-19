@@ -77,6 +77,8 @@ public class SpecValidator
         // mistakes that produce confusing results: black screen, missing scene chain nodes.
         _rules.Add(new MissingRootSceneRule());
         _rules.Add(new PbrWithoutLightRule());
+        _rules.Add(new EntityToChildScenesRule());
+        _rules.Add(new RadiansMultiplierRule());
     }
 
     public List<SpecWarning> Validate(
@@ -89,6 +91,22 @@ public class SpecValidator
             warnings.AddRange(rule.Validate(spec, resolved));
         }
         return warnings;
+    }
+
+    /// <summary>
+    /// Parses a link endpoint string into (key, pinName).
+    /// Handles "key.Pin Name", "key" (first pin), and raw 22-char pin IDs.
+    /// </summary>
+    internal static (string? key, string? pin) ParseLinkEndpoint(string endpoint)
+    {
+        // 22-char base64 IDs have no dot and cannot be decomposed into key.pin
+        if (endpoint.Length == 22 && !endpoint.Contains('.'))
+            return (null, null);
+
+        var dotIdx = endpoint.IndexOf('.');
+        if (dotIdx < 0)
+            return (endpoint, null);
+        return (endpoint[..dotIdx], endpoint[(dotIdx + 1)..]);
     }
 }
 
@@ -126,8 +144,8 @@ internal class MissingRootSceneRule : ISpecValidationRule
         // Check if any Stride entity node outputs Entity that links to SceneWindow.Input
         bool hasEntityToSceneWindowLink = spec.Links.Any(link =>
         {
-            var (fromKey, fromPin) = ParseEndpoint(link.From);
-            var (toKey, toPin) = ParseEndpoint(link.To);
+            var (fromKey, fromPin) = SpecValidator.ParseLinkEndpoint(link.From);
+            var (toKey, toPin) = SpecValidator.ParseLinkEndpoint(link.To);
 
             if (fromKey == null || toKey == null) return false;
 
@@ -148,8 +166,8 @@ internal class MissingRootSceneRule : ISpecValidationRule
             // Find the specific Entity→SceneWindow links and generate the fix
             var entityToSwLinks = spec.Links.Where(link =>
             {
-                var (fromKey, fromPin) = ParseEndpoint(link.From);
-                var (toKey, toPin) = ParseEndpoint(link.To);
+                var (fromKey, fromPin) = SpecValidator.ParseLinkEndpoint(link.From);
+                var (toKey, toPin) = SpecValidator.ParseLinkEndpoint(link.To);
                 if (fromKey == null || toKey == null) return false;
                 if (!resolved.TryGetValue(toKey, out var toNode)) return false;
                 if (!toNode.Name.Equals("SceneWindow", StringComparison.OrdinalIgnoreCase)) return false;
@@ -164,8 +182,8 @@ internal class MissingRootSceneRule : ISpecValidationRule
             var replaceLinks = new List<SpecFix.LinkReplace>();
             foreach (var link in entityToSwLinks)
             {
-                var (fromKey, _) = ParseEndpoint(link.From);
-                var (toKey, _) = ParseEndpoint(link.To);
+                var (fromKey, _) = SpecValidator.ParseLinkEndpoint(link.From);
+                var (toKey, _) = SpecValidator.ParseLinkEndpoint(link.To);
                 // Entity → SceneWindow.Input becomes Entity → rootscene.Child
                 replaceLinks.Add(new SpecFix.LinkReplace(
                     link.From, link.To,
@@ -210,17 +228,6 @@ internal class MissingRootSceneRule : ISpecValidationRule
         }
     }
 
-    private static (string? key, string? pin) ParseEndpoint(string endpoint)
-    {
-        // Endpoint formats: "key.Pin Name", "key" (first pin), or 22-char pin id
-        if (endpoint.Length == 22 && !endpoint.Contains('.'))
-            return (null, null); // raw pin id — can't analyze without full context
-
-        var dotIdx = endpoint.IndexOf('.');
-        if (dotIdx < 0)
-            return (endpoint, null);
-        return (endpoint[..dotIdx], endpoint[(dotIdx + 1)..]);
-    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -266,6 +273,152 @@ internal class PbrWithoutLightRule : ISpecValidationRule
             "Preferred fix for simple colored scenes: replace PBRMaterial with ColorMaterial. " +
             "If PBR is intentional: add {\"key\":\"light\", \"name\":\"DirectionalLight\", \"category\":\"Stride.Lights\"} " +
             "and link light.Entity → rootscene.Child"
+        );
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// RULE: Entity wired to Child Scenes instead of Child
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// <summary>
+/// Detects when an Entity output is wired to RootScene.Child Scenes instead of RootScene.Child.
+/// "Child Scenes" (type ISceneBase) accepts complete subscene references — NOT entities.
+/// Box.Entity and other Stride model entities must connect to "Child" (the pin group for entities).
+/// Instructions say: "Box.Entity → RootScene.Child".
+/// </summary>
+internal class EntityToChildScenesRule : ISpecValidationRule
+{
+    public IEnumerable<SpecWarning> Validate(
+        PatchBuilderService.BuildSpec spec,
+        IReadOnlyDictionary<string, ResolvedNode> resolved)
+    {
+        foreach (var link in spec.Links)
+        {
+            var (fromKey, fromPin) = SpecValidator.ParseLinkEndpoint(link.From);
+            var (toKey, toPin) = SpecValidator.ParseLinkEndpoint(link.To);
+
+            if (fromKey == null || toKey == null || toPin == null) continue;
+
+            // Target pin must be "Child Scenes"
+            if (!toPin.Equals("Child Scenes", StringComparison.OrdinalIgnoreCase)) continue;
+
+            // Source must be an Entity-typed output
+            if (!resolved.TryGetValue(fromKey, out var fromNode)) continue;
+            bool isEntitySource = fromNode.Outputs.Any(p =>
+                (fromPin == null || p.Name.Equals(fromPin, StringComparison.OrdinalIgnoreCase)) &&
+                p.Type == "Entity");
+            if (!isEntitySource) continue;
+
+            yield return new SpecWarning(
+                "stride.entity-to-child-scenes",
+                "error",
+                $"Link '{link.From}' → '{link.To}': Entity output is wired to 'Child Scenes' (type ISceneBase). " +
+                "Entity nodes (Box, Sphere, etc.) must connect to RootScene.Child (the pin group for entities). " +
+                "'Child Scenes' is for subscribing to complete ISceneBase references, not entities.",
+                $"Fix: change the link target from '{link.To}' to '{toKey}.Child'",
+                new SpecFix(
+                    ReplaceLinks: new() { new SpecFix.LinkReplace(link.From, link.To, link.From, $"{toKey}.Child") }
+                )
+            );
+        }
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// RULE: Radians/degrees conversion multiplier
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// <summary>
+/// Detects when a math node (*, Multiply, Map) has a pin value ≈ 2π (6.283) or 360,
+/// which indicates the LLM is converting LFO.Phase to radians or degrees.
+/// vvvv uses CYCLES (0..1 = full turn) for ALL rotation inputs — no conversion needed.
+/// LFO.Phase (0..1) should wire DIRECTLY to rotation pins.
+/// </summary>
+internal class RadiansMultiplierRule : ISpecValidationRule
+{
+    private static readonly (double Value, string Name)[] ConversionSignals =
+    [
+        (2 * Math.PI, "2π (radians)"),
+        (360.0, "360 (degrees)"),
+        (Math.PI, "π (half-turn in radians)"),
+    ];
+    private const double Tolerance = 0.02;
+
+    private static readonly HashSet<string> MathMultiplyNodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "*", "* (Scale)", "Multiply", "Map"
+    };
+
+    public IEnumerable<SpecWarning> Validate(
+        PatchBuilderService.BuildSpec spec,
+        IReadOnlyDictionary<string, ResolvedNode> resolved)
+    {
+        // Check 1: node pin values directly set to ≈ 2π/360
+        foreach (var node in spec.Nodes)
+        {
+            if (node.Values == null || node.Values.Count == 0) continue;
+            if (!MathMultiplyNodes.Contains(node.Name ?? "")) continue;
+
+            foreach (var (pinName, pinValue) in node.Values)
+            {
+                if (!double.TryParse(pinValue,
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var d)) continue;
+
+                var match = ConversionSignals.FirstOrDefault(s => Math.Abs(d - s.Value) < Tolerance);
+                if (match == default) continue;
+
+                yield return MakeRadiansWarning(node.Key, node.Name ?? "", pinName, pinValue, match.Name);
+            }
+        }
+
+        // Check 2: pads whose value ≈ 2π/360 that are wired to a multiply node
+        // Pattern: pad(6.2831855) → mul.Input 2  (or Input) where mul is a * / * (Scale) node
+        var multiplyNodeKeys = spec.Nodes
+            .Where(n => MathMultiplyNodes.Contains(n.Name ?? ""))
+            .Select(n => n.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var pad in spec.Pads)
+        {
+            if (string.IsNullOrWhiteSpace(pad.Value)) continue;
+            if (!double.TryParse(pad.Value,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var d)) continue;
+
+            var match = ConversionSignals.FirstOrDefault(s => Math.Abs(d - s.Value) < Tolerance);
+            if (match == default) continue;
+
+            // Is this pad wired into a multiply node?
+            bool wiresIntoMultiply = spec.Links.Any(link =>
+            {
+                if (!link.From.Equals(pad.Key, StringComparison.OrdinalIgnoreCase)) return false;
+                var (toKey, _) = SpecValidator.ParseLinkEndpoint(link.To);
+                return toKey is not null && multiplyNodeKeys.Contains(toKey);
+            });
+
+            if (!wiresIntoMultiply) continue;
+
+            yield return MakeRadiansWarning(pad.Key, $"pad({pad.Value})", "value", pad.Value, match.Name);
+        }
+    }
+
+    private static SpecWarning MakeRadiansWarning(
+        string key, string displayName, string pinName, string pinValue, string conversionName)
+    {
+        return new SpecWarning(
+            "rotation.radians-conversion",
+            "error",
+            $"'{key}' ({displayName}) has value ≈ {pinValue} — this looks like a " +
+            $"{conversionName} conversion. vvvv uses CYCLES (0..1 = full 360°) for ALL rotation inputs. " +
+            "LFO.Phase already outputs 0..1. Wire it DIRECTLY to any rotation pin — no multiplication needed. " +
+            "Remove the multiply node entirely.",
+            "Fix: remove the * node and wire LFO.Phase directly to the rotation input. " +
+            "For continuous Y-axis rotation use 'Rotation (Successive) [3D.Transform]' with " +
+            "values {\"Angular Delta\":\"0, 0.003, 0\"} — no LFO needed at all."
         );
     }
 }

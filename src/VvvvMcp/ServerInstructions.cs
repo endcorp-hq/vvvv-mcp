@@ -24,6 +24,12 @@ internal static class ServerInstructions
         "build_patch detects a missing file and auto-saves it via the bridge first (result: savedFirst:true). " +
         "If the bridge is down the fallback creates a fresh document — the editor cannot match it, so the patch " +
         "won't appear; tell the user to save (Ctrl+S) and retry.\n" +
+        "EFFICIENCY: build_patch resolves every node's pins from the live registry internally — do NOT call " +
+        "search_nodes_live / get_node_details_live / batch_lookup_nodes_live before calling build_patch. " +
+        "Go straight to build_patch. Node lookup is only needed when you genuinely don't know a node's name " +
+        "or category. Do NOT read existing .vl files on disk to copy structure — they may contain bugs. " +
+        "Call read_knowledge('vl-common-graphs') once for correct idioms (Stride scene chain, Skia, channels, " +
+        "TextureFX) instead of searching for individual nodes.\n" +
         "RULES: Link Ids=\"outputId,inputId\" (source first). NugetDependency is a child of Document, after </Patch>. " +
         "Node Bounds height=19 (single-line) or 26 (two-line: record/class-method nodes that show a type subtitle). " +
         "Width = max(pin_width, text_width+12) where pin_width=5+20*(n-1), n=max(effIn,effOut). " +
@@ -68,12 +74,18 @@ internal static class ServerInstructions
         "The State Output is for direct instance manipulation, not for passing to other nodes. " +
         "ANGLE UNITS: All rotation nodes in vvvv use CYCLES (0..1 = full turn). " +
         "Both '3D.Transform' (Rotate, Rotation (Successive), TransformSRT) and '3D.Matrix' (RotationX/Y/Z, Rotation (Vector3)) " +
-        "use cycles — wire LFO.Phase or any 0..1 value directly. NEVER convert to radians. " +
-        "For continuous rotation prefer 'Rotation (Successive) [3D.Transform]' with values {\"Angular Delta\":\"0, 0, 0.003\"} (Z-axis, ~1 rpm). No LFO needed. " +
-        "For LFO-driven rotation use 'Rotate [3D.Transform]' (Rotation:Vector3 in cycles). " +
+        "use cycles — wire LFO.Phase or any 0..1 value directly. NEVER convert to radians or degrees. " +
+        "ROTATION IDIOM — rotating box (4 nodes, 3 links, no LFO needed): " +
+        "nodes: {key:'rot',name:'Rotation (Successive)',category:'3D.Transform',values:{\"Angular Delta\":\"0, 0.003, 0\"}}, " +
+        "{key:'box',name:'Box',category:'Stride.Models'}, " +
+        "{key:'root',name:'RootScene',category:'Stride'}, " +
+        "{key:'win',name:'SceneWindow',category:'Stride'} " +
+        "links: rot.Output→box.Transformation, box.Entity→root.Child, root.Output→win.Input. " +
+        "Angular Delta is in cycles/frame; 0.003 ≈ 1 rpm on Y. Use 0,0.003,0 for Y-axis, 0.003,0,0 for X, 0,0,0.003 for Z. " +
+        "No LFO, no multiply, no camera, no material required for a minimal working scene.\n" +
         "ERROR RECOVERY: When build_patch produces compile errors, use remove_node on the wrong nodes in the SAME file, then re-run build_patch. " +
         "Never create a new file to work around errors — it breaks the document ID and ReloadAsync won't match. " +
-        "Read vl-common-graphs for exact Stride pin names before building any Stride scene.\n" +
+        "Read vl-common-graphs for exact Stride pin names and patterns.\n" +
         "KNOWLEDGE (read once, only when the task needs it): vl-quickref=orientation; " +
         "vl-common-graphs=pin-level patterns (Stride scene, Skia, channels, TextureFX, Fuse); " +
         "vl-building-blocks=definitions/regions/pads/XML; vl-project-architecture=multi-doc projects; " +

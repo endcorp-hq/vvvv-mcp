@@ -940,6 +940,23 @@ internal static class BridgeVersion
         }
     }
 
+    /// <summary>Direct (non-HTTP) version of set_value_live for MCP dispatch.</summary>
+    private object HandleSetValueLiveDirect(string elementId, string pinName, string value,
+        string documentId, string filePath, string typeHint)
+    {
+        if (string.IsNullOrEmpty(elementId) || string.IsNullOrEmpty(pinName))
+            return new { success = false, error = "elementId and pinName are required" };
+        if (string.IsNullOrEmpty(documentId) && !string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+        {
+            try { documentId = XDocument.Load(filePath).Root?.Attribute("Id")?.Value ?? ""; } catch { }
+        }
+        if (string.IsNullOrEmpty(documentId))
+            return new { success = false, error = "documentId is required (or pass filePath to resolve it)" };
+        var typeHintArg = string.IsNullOrEmpty(typeHint) ? null : typeHint;
+        return _state.SetPinValueLiveAsync(documentId, elementId, pinName, value, typeHintArg, _nodeContext?.AppHost)
+                     .GetAwaiter().GetResult();
+    }
+
     // ── Log/Console ──────────────────────────────────────────────────────────────
 
     private object HandleGetLog(HttpListenerRequest request)
@@ -1803,11 +1820,20 @@ internal static class BridgeVersion
                 "reload_file_in_vvvv"      => HandleReloadDirect(Str("filePath")),
                 "undo_in_vvvv"             => HandleUndoDirect(),
                 "redo_in_vvvv"             => HandleRedoDirect(),
-                // ── Shared Core services (build_patch, live nodes, patch read) ──
-                "build_patch" or "search_nodes_live" or "get_node_details_live"
-                    or "refresh_live_nodes" or "read_patch" or "explain_patch"
-                    or "list_patch_dependencies"
+                // ── Shared Core services (parity with external stdio MCP server) ──
+                "build_patch"           or "search_nodes_live"    or "get_node_details_live"
+                    or "batch_lookup_nodes_live" or "refresh_live_nodes"
+                    or "search_nodes"   or "get_node_details"     or "list_categories"  or "list_packages"
+                    or "read_patch"     or "explain_patch"         or "list_patch_dependencies"
+                    or "create_patch"   or "add_node"              or "add_pad"          or "connect_pins"
+                    or "remove_node"    or "remove_link"           or "set_value"
+                    or "list_knowledge" or "read_knowledge"        or "search_knowledge"
+                    or "list_templates" or "get_template"
+                    or "create_csharp_plugin" or "create_shader"
+                    or "search_practical" or "get_index_stats"
+                    or "read_file"      or "list_directory"
                     => _inProcess.DispatchAsync(toolName, paramsJson).GetAwaiter().GetResult(),
+                "set_value_live" => HandleSetValueLiveDirect(Str("elementId"), Str("pinName"), Str("value"), Str("documentId"), Str("filePath"), Str("typeHint")),
                 _                          => (object)new { error = $"Unknown tool: {toolName}" }
             };
 

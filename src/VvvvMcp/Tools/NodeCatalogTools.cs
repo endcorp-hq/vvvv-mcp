@@ -22,6 +22,14 @@ public class NodeCatalogTools
         Search the LIVE node registry of the running vvvv instance — ground truth with exact pin names and real types.
         Prefer this over search_nodes when the bridge is connected. Returns nodes the user can actually place right now.
 
+        *** DO NOT call this before build_patch to look up pin names. ***
+        build_patch resolves every node's pins from the live registry INTERNALLY — call build_patch directly.
+        Only use this tool when you genuinely don't know a node's name or category.
+
+        ROTATION IDIOM (use without searching): Rotation (Successive) [3D.Transform] with
+        values {"Angular Delta":"0, 0.003, 0"} → Box.Transformation. No LFO, no multiply by 2π needed.
+        vvvv uses CYCLES (0..1 = full turn) — NEVER multiply by 2π or convert to radians.
+
         EFFICIENCY: Set includePins=true to get all pin names/types in the same call and avoid follow-up get_node_details_live calls.
         VISIBILITY: By default only returns hi-level (default) nodes. Use visibility='advanced' to include low-level nodes,
         or visibility='all' to include experimental and obsolete nodes too.
