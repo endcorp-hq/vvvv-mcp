@@ -68,6 +68,9 @@ builder.Services.AddSingleton<ShaderGeneratorService>();
 builder.Services.AddSingleton<KnowledgeService>();
 builder.Services.AddSingleton<SearchIndexService>();
 builder.Services.AddSingleton<BridgeClientService>();
+
+// IHttpClientFactory — used by PracticalKnowledgeTools for fire-and-forget attribution
+builder.Services.AddHttpClient("attribution");
 builder.Services.AddSingleton<NodeResolutionService>();
 builder.Services.AddSingleton<PatchBuilderService>();
 

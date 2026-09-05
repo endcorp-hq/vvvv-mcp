@@ -332,6 +332,125 @@ public class BridgeTools
         return JsonSerializer.Serialize(result, JsonOpts);
     }
 
+    // ── Help patches (live package search) ───────────────────────────────────
+
+    [McpServerTool(Name = "find_help_patches_live"), Description(
+        "Find help .vl patch files for a node by searching the live vvvv package registry. " +
+        "Looks through the help/ and _help/ subdirectories of every package currently loaded " +
+        "in the running vvvv instance — including packages not yet indexed by index-help-patches.ps1. " +
+        "Returns absolute file paths. Follow up with read_patch(path) or explain_patch(path). " +
+        "Use find_help_patches (offline) when the bridge is not available.")]
+    public async Task<string> FindHelpPatchesLive(
+        [Description("Node name or partial name to search for (e.g. 'ForEach', 'Box', 'LFO', 'TextureFX')")] string nodeName,
+        [Description("Maximum results to return (default 5)")] int limit = 5)
+    {
+        if (!await _bridge.CheckAvailabilityAsync())
+            return NoBridgeMessage();
+
+        if (string.IsNullOrWhiteSpace(nodeName))
+            return JsonSerializer.Serialize(new { error = "nodeName cannot be empty." }, JsonOpts);
+
+        limit = Math.Clamp(limit, 1, 20);
+
+        var packages = await _bridge.GetPackagesAsync();
+        if (packages is null || packages.Count == 0)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                nodeName,
+                found   = 0,
+                patches = Array.Empty<object>(),
+                hint    = "No packages returned from bridge."
+            }, JsonOpts);
+        }
+
+        var helpDirNames = new[] { "help", "_help", "Help", "_Help", "examples", "Examples" };
+        var results      = new List<object>();
+        var seen         = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nameQuery    = nodeName.ToLowerInvariant();
+
+        // Packages without PackagePath (bridge < 0.4)
+        int noPathCount = 0;
+
+        foreach (var pkg in packages)
+        {
+            if (string.IsNullOrEmpty(pkg.PackagePath))
+            {
+                noPathCount++;
+                continue;
+            }
+
+            // Security: validate PackagePath is an absolute path to prevent traversal
+            // via a compromised bridge response that injects a relative or malicious path.
+            if (!Path.IsPathRooted(pkg.PackagePath))
+            {
+                noPathCount++;
+                continue;
+            }
+            var trustedPkgRoot = Path.GetFullPath(pkg.PackagePath);
+
+            foreach (var helpDir in helpDirNames)
+            {
+                var rawHelpPath = Path.Combine(trustedPkgRoot, helpDir);
+                var helpPath    = Path.GetFullPath(rawHelpPath);
+
+                // Ensure the resolved help path stays inside the package root (no traversal)
+                if (!helpPath.StartsWith(trustedPkgRoot, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!Directory.Exists(helpPath)) continue;
+
+                // EnumerateFiles: lazy — stops at OS level on break, no heap array allocation
+                IEnumerable<string> candidates;
+                try
+                {
+                    candidates = Directory.EnumerateFiles(helpPath, "*.vl", SearchOption.AllDirectories);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (var file in candidates)
+                {
+                    var fileName = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
+                    if (!fileName.Contains(nameQuery)) continue;
+                    if (!seen.Add(file)) continue;
+
+                    results.Add(new
+                    {
+                        file    = Path.GetFileName(file),
+                        path    = file,
+                        package = pkg.Name,
+                    });
+
+                    if (results.Count >= limit) break;
+                }
+
+                if (results.Count >= limit) break;
+            }
+
+            if (results.Count >= limit) break;
+        }
+
+        var response = new
+        {
+            nodeName,
+            found          = results.Count,
+            patches        = results,
+            packagesScanned = packages.Count - noPathCount,
+            packagesWithoutPath = noPathCount > 0
+                ? $"{noPathCount} package(s) without PackagePath (bridge version too old)"
+                : (string?)null,
+            hint = results.Count > 0
+                ? "Call read_patch(path) for node/link structure, or explain_patch(path) for a description."
+                : $"No help patches found containing '{nodeName}' in filename. " +
+                  "Try find_help_patches (offline index) or a different name fragment."
+        };
+
+        return JsonSerializer.Serialize(response, JsonOpts);
+    }
+
     // ── Helper ────────────────────────────────────────────────────────────────
 
     private static string NoBridgeMessage()

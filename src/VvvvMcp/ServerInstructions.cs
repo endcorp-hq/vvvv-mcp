@@ -92,5 +92,14 @@ internal static class ServerInstructions
         "vl-file-format=full XML spec; vvvv-internals-advanced=bridge/reflection (advanced). " +
         "Use search_knowledge/search_practical for the long tail instead of reading whole files.\n" +
         "VERIFY: build_patch already reloads + reports compile errors for the document. " +
-        "After manual edits call get_vvvv_errors(filePath). Errors carry elementId == the XML Id of the faulty node.";
+        "After manual edits call get_vvvv_errors(filePath). Errors carry elementId == the XML Id of the faulty node.\n" +
+        "KNOWLEDGE SOURCES — two systems, complementary roles:\n" +
+        "  MCP (this server): search_knowledge/read_knowledge → gray book + official patterns (BM25 exact-match). " +
+        "Best for: specific node names ('TransformSRT'), type rules, VL syntax, known-good idioms.\n" +
+        "  MCP: search_practical(query, source='help-patch') → which .vl help files demonstrate a node. " +
+        "Then get_help_patches(node) → absolute paths → read_patch(path) or explain_patch(path) to read them.\n" +
+        "  MCP: search_practical(query, source='forum-solution' or 'forum-dev') → curated accepted solutions (BM25).\n" +
+        "  OWUI RAG (query_knowledge_files, only when vvvv_knowledge KB is attached) → full forum/Matrix archive, " +
+        "semantic search. Best for: conceptual queries ('how do spreads work?'), paraphrased how-to questions.\n" +
+        "ROUTING RULE: node name or API term → MCP FTS5 first. Conceptual/how-to → OWUI RAG. Complex → call both.";
 }

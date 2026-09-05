@@ -25,6 +25,10 @@ public sealed class SearchIndexService : IDisposable
     private readonly ILogger<SearchIndexService> _logger;
     private SqliteConnection? _db;
 
+    // Lazily discovered vvvv package roots (used to resolve relative paths in help_index.json)
+    private IReadOnlyList<string>? _packageRoots;
+    private readonly object _pkgRootsLock = new();
+
     public bool IsReady { get; private set; }
 
     // Column weights for bm25(): higher = more important.
@@ -220,7 +224,9 @@ public sealed class SearchIndexService : IDisposable
 
     /// <summary>
     /// Builds the practical_fts table from JSON files produced by index-help-patches.ps1
-    /// and scrape-forum.ps1, plus any knowledge/*.md files not already in knowledge_fts.
+    /// and scrape-forum.ps1. Forum .md files are no longer indexed here — forum content
+    /// comes from forum_raw.json to avoid duplicates; the curated vl-forum-solutions.md
+    /// lives in knowledge/ as a first-class knowledge doc (knowledge_fts).
     /// Called at startup; safe to call even if source files don't exist yet.
     /// </summary>
     public async Task RebuildPracticalIndexAsync(string knowledgeDir, CancellationToken ct = default)
@@ -233,31 +239,42 @@ public sealed class SearchIndexService : IDisposable
         int total = 0;
 
         // ── 1. help_index.json (per-node → file list) ────────────────────────
-        // Walk up from knowledgeDir to find VVVVNodeAnalyzer/output/ — works
-        // in both dev layout (binary is 4-5 levels above repo root) and
-        // bundled tool (output dir is sibling of knowledge/).
-        var outputDir      = FindOutputDir(knowledgeDir);
-        var helpIndexPath  = outputDir is not null ? Path.Combine(outputDir, "help_index.json")  : null;
-        var forumRawPath   = outputDir is not null ? Path.Combine(outputDir, "forum_raw.json")   : null;
+        // Look in AppContext.BaseDirectory first (bundled with the tool),
+        // then in VVVVNodeAnalyzer/output/ for the development repo layout.
+        var outputDir     = FindOutputDir(knowledgeDir);
+        var baseDir       = AppContext.BaseDirectory;
+        var helpIndexPath = new[] {
+            Path.Combine(baseDir,      "help_index.json"),     // bundled (production)
+            outputDir is not null ? Path.Combine(outputDir, "help_index.json") : null, // dev
+        }.FirstOrDefault(p => p is not null && File.Exists(p));
+        var forumRawPath  = outputDir is not null ? Path.Combine(outputDir, "forum_raw.json") : null;
 
         if (helpIndexPath is not null && File.Exists(helpIndexPath))
+        {
             total += await IndexHelpPatchJson(helpIndexPath, tx, ct);
+            // Seed the package roots cache from the index's packageRoots array
+            DiscoverPackageRoots(helpIndexPath);
+        }
 
         // ── 2. forum_raw.json (structured topic/post data) ───────────────────
+        // NOTE: vl-forum-solutions.md and vl-forum-snippets.md are intentionally
+        // NOT indexed here. Forum content is fully covered by forum_raw.json.
+        // The curated vl-forum-solutions.md (RAG-generated) is a knowledge_fts doc.
         if (forumRawPath is not null && File.Exists(forumRawPath))
             total += await IndexForumRawJson(forumRawPath, tx, ct);
-        var mdSourceFiles = new[]
-        {
-            ("forum-solution", Path.Combine(knowledgeDir, "vl-forum-solutions.md")),
-            ("forum-snippet",  Path.Combine(knowledgeDir, "vl-forum-snippets.md")),
-            ("help-example",   Path.Combine(knowledgeDir, "vl-help-examples.md")),
-        };
 
-        foreach (var (source, mdPath) in mdSourceFiles)
+        // ── 3. vl-help-examples.md fallback (knowledge/generated/) ───────────
+        // Only used as a fallback when help_index.json is not available.
+        // When help_index.json exists, its data is already indexed above (step 1).
+        if (helpIndexPath is null || !File.Exists(helpIndexPath))
         {
-            ct.ThrowIfCancellationRequested();
-            if (!File.Exists(mdPath)) continue;
-            total += await IndexMarkdownSections(mdPath, source, tx, ct);
+            var generatedDir = Path.Combine(knowledgeDir, "generated");
+            var helpExamplesPath = Path.Combine(generatedDir, "vl-help-examples.md");
+            if (File.Exists(helpExamplesPath))
+            {
+                ct.ThrowIfCancellationRequested();
+                total += await IndexMarkdownSections(helpExamplesPath, "help-example", tx, ct);
+            }
         }
 
         tx.Commit();
@@ -432,6 +449,213 @@ public sealed class SearchIndexService : IDisposable
         return results;
     }
 
+    /// <summary>
+    /// Discover the vvvv package root directories on this machine.
+    ///
+    /// Priority order:
+    ///   1. VVVV_PACKAGES_DIR env var (semicolon-separated, matches vvvv's --package-repositories arg)
+    ///   2. Standard AppData locations (Local + Roaming, stable + preview builds)
+    ///   3. Paths stored in help_index.json's packageRoots field
+    ///
+    /// Results are cached for the process lifetime — packages don't change at runtime.
+    /// </summary>
+    public IReadOnlyList<string> DiscoverPackageRoots(string? helpIndexPath = null)
+    {
+        lock (_pkgRootsLock)
+        {
+            if (_packageRoots is not null) return _packageRoots;
+
+            var candidates = new List<string>();
+
+            // 1. Env var override (semicolon-separated)
+            var envOverride = Environment.GetEnvironmentVariable("VVVV_PACKAGES_DIR");
+            if (!string.IsNullOrEmpty(envOverride))
+                candidates.AddRange(envOverride.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+            // 2. Standard AppData locations
+            var localApp  = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var roamingApp = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            candidates.AddRange(new[]
+            {
+                Path.Combine(localApp,  "vvvv", "gamma",  "packages"),   // stable, LocalAppData
+                Path.Combine(localApp,  "vvvv", "gamma5", "packages"),   // preview, LocalAppData
+                Path.Combine(roamingApp,"vvvv", "gamma",  "packages"),   // stable, Roaming
+                Path.Combine(roamingApp,"vvvv", "gamma5", "packages"),   // preview, Roaming
+                @"C:\Program Files\vvvv\vvvv_gamma\lib\packs",           // global install
+                @"C:\vvvv\vvvv_gamma\lib\packs",                         // portable install
+            });
+
+            // 3. Roots stored in help_index.json
+            if (!string.IsNullOrEmpty(helpIndexPath) && File.Exists(helpIndexPath))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(helpIndexPath));
+                    if (doc.RootElement.TryGetProperty("packageRoots", out var pkgRoots) &&
+                        pkgRoots.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in pkgRoots.EnumerateArray())
+                        {
+                            var p = el.GetString();
+                            if (!string.IsNullOrEmpty(p)) candidates.Add(p);
+                        }
+                    }
+                }
+                catch { /* malformed index — skip */ }
+            }
+
+            _packageRoots = candidates
+                .Where(Directory.Exists)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList()
+                .AsReadOnly();
+
+            _logger.LogDebug("Discovered {Count} vvvv package root(s): {Roots}",
+                _packageRoots.Count, string.Join("; ", _packageRoots));
+
+            return _packageRoots;
+        }
+    }
+
+    /// <summary>
+    /// Resolve a relative help patch path (e.g. "VL.CoreLib.2025.7\help\HowTo ForEach.vl")
+    /// to an absolute path by searching discovered package roots.
+    /// Returns null if not found.
+    /// </summary>
+    private string? ResolveHelpPath(string relativePath, IReadOnlyList<string> packageRoots)
+    {
+        // May already be absolute (old index format — accept gracefully)
+        if (Path.IsPathRooted(relativePath) && File.Exists(relativePath))
+            return relativePath;
+
+        foreach (var root in packageRoots)
+        {
+            var full = Path.GetFullPath(Path.Combine(root, relativePath));
+            // Safety: ensure the resolved path stays inside the package root
+            if (full.StartsWith(Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(full))
+                return full;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Resolve absolute file paths for help patches that demonstrate a given node.
+    ///
+    /// Handles two index formats:
+    ///   New (VVVVNodeAnalyzer): meta = [{"pkg":"VL.CoreLib","rel":"help/HowTo ForEach.vl"}]
+    ///   Old (index-help-patches.ps1): meta = ["VL.CoreLib\\help\\..."] relative or absolute
+    ///
+    /// Resolution order:
+    ///   1. packagePathMap (from bridge: pkg name → absolute PackagePath)
+    ///   2. DiscoverPackageRoots() scanning standard AppData + env var locations
+    ///
+    /// Pass packagePathMap from the bridge response for accurate resolution, especially
+    /// with custom nuget override paths. When null, falls back to filesystem scan.
+    /// </summary>
+    public List<string> GetHelpPatchPaths(
+        string nodeName,
+        int limit = 10,
+        IReadOnlyDictionary<string, string>? packagePathMap = null)
+    {
+        if (!IsReady || string.IsNullOrWhiteSpace(nodeName)) return [];
+
+        var ftsQuery = BuildFtsQuery(nodeName);
+        if (string.IsNullOrEmpty(ftsQuery)) return [];
+
+        // Package roots for old-format fallback
+        var packageRoots = DiscoverPackageRoots();
+
+        var paths = new List<string>();
+        var seen  = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        using var cmd = _db!.CreateCommand();
+        cmd.CommandText = """
+            SELECT meta
+            FROM practical_fts
+            WHERE practical_fts MATCH $q AND source = 'help-patch'
+            ORDER BY bm25(practical_fts, 5.0, 2.0, 3.0)
+            LIMIT $lim;
+            """;
+        cmd.Parameters.AddWithValue("$q",   ftsQuery);
+        cmd.Parameters.AddWithValue("$lim", limit * 3);
+
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read() && paths.Count < limit)
+        {
+            if (reader.IsDBNull(0)) continue;
+            var metaJson = reader.GetString(0);
+            try
+            {
+                using var doc = JsonDocument.Parse(metaJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) continue;
+
+                foreach (var el in doc.RootElement.EnumerateArray())
+                {
+                    string? resolved = null;
+
+                    if (el.ValueKind == JsonValueKind.Object)
+                    {
+                        // New format: {"pkg":"VL.CoreLib","rel":"help/HowTo ForEach.vl"}
+                        var pkg = el.TryGetProperty("pkg", out var pkgEl) ? pkgEl.GetString() : null;
+                        var rel = el.TryGetProperty("rel", out var relEl) ? relEl.GetString() : null;
+                        if (!string.IsNullOrEmpty(pkg) && !string.IsNullOrEmpty(rel))
+                        {
+                            // 1. Try bridge package map
+                            if (packagePathMap is not null && packagePathMap.TryGetValue(pkg, out var pkgRoot))
+                            {
+                                var candidate = Path.GetFullPath(Path.Combine(pkgRoot, rel));
+                                if (candidate.StartsWith(Path.GetFullPath(pkgRoot), StringComparison.OrdinalIgnoreCase)
+                                    && File.Exists(candidate))
+                                    resolved = candidate;
+                            }
+                            // 2. Scan discovered package roots for a folder starting with the package name
+                            if (resolved is null)
+                            {
+                                foreach (var root in packageRoots)
+                                {
+                                    // Match folders named exactly or with version suffix (VL.CoreLib or VL.CoreLib.2025.7)
+                                    foreach (var dir in SafeGetDirectories(root, $"{pkg}*"))
+                                    {
+                                        var candidate = Path.GetFullPath(Path.Combine(dir, rel));
+                                        if (candidate.StartsWith(Path.GetFullPath(dir), StringComparison.OrdinalIgnoreCase)
+                                            && File.Exists(candidate))
+                                        {
+                                            resolved = candidate;
+                                            break;
+                                        }
+                                    }
+                                    if (resolved is not null) break;
+                                }
+                            }
+                        }
+                    }
+                    else if (el.ValueKind == JsonValueKind.String)
+                    {
+                        // Old format: absolute or relative path string
+                        var p = el.GetString();
+                        if (!string.IsNullOrEmpty(p))
+                            resolved = ResolveHelpPath(p, packageRoots);
+                    }
+
+                    if (resolved is null) continue;
+                    if (!seen.Add(resolved)) continue;
+                    paths.Add(resolved);
+                    if (paths.Count >= limit) break;
+                }
+            }
+            catch { /* malformed meta — skip */ }
+        }
+
+        return paths;
+    }
+
+    private static IEnumerable<string> SafeGetDirectories(string root, string pattern)
+    {
+        try { return Directory.GetDirectories(root, pattern); }
+        catch { return []; }
+    }
+
     /// <summary>Returns indexing stats for diagnostics.</summary>
     public (int Knowledge, int Nodes, int Practical) GetStats()
     {
@@ -476,19 +700,36 @@ public sealed class SearchIndexService : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var nodeName = prop.Name;
-            var files    = prop.Value.EnumerateArray()
-                               .Select(e => e.GetString() ?? "")
-                               .Where(s => s.Length > 0)
-                               .ToList();
-            if (files.Count == 0) continue;
 
-            var fileNames = string.Join(", ", files.Select(Path.GetFileName));
+            // Support both formats:
+            //   New (VVVVNodeAnalyzer output): [{"pkg":"VL.CoreLib","rel":"help/..."}]
+            //   Old (index-help-patches.ps1):  ["VL.CoreLib\\help\\..."]   (relative)
+            //   Legacy (pre-fix):              ["C:\\absolute\\path\\..."] (absolute, accepted too)
+            var entries = prop.Value.EnumerateArray().ToList();
+            if (entries.Count == 0) continue;
+
+            // Detect format from first element
+            bool isNewFormat = entries[0].ValueKind == JsonValueKind.Object
+                               && entries[0].TryGetProperty("pkg", out _);
+
+            // For display in content, collect file basenames
+            IEnumerable<string> fileNames;
+            if (isNewFormat)
+                fileNames = entries.Select(e => Path.GetFileName(e.TryGetProperty("rel", out var r) ? r.GetString() ?? "" : ""))
+                                   .Where(s => s.Length > 0);
+            else
+                fileNames = entries.Select(e => Path.GetFileName(e.GetString() ?? ""))
+                                   .Where(s => s.Length > 0);
+
+            var fileNamesStr = string.Join(", ", fileNames.Take(5));
+
             pTitle.Value   = nodeName;
-            pContent.Value = $"Node '{nodeName}' is demonstrated in {files.Count} help patch(es): {fileNames}";
+            pContent.Value = $"Node '{nodeName}' is demonstrated in {entries.Count} help patch(es): {fileNamesStr}";
             pCode.Value    = "";
             pSource.Value  = "help-patch";
             pUrl.Value     = DBNull.Value;
-            pMeta.Value    = JsonSerializer.Serialize(files);
+            // Store the raw JSON array as meta for runtime resolution
+            pMeta.Value    = prop.Value.GetRawText();
             await cmd.ExecuteNonQueryAsync(ct);
             count++;
         }

@@ -402,6 +402,12 @@ public class BridgePackageInfo
     public string Name { get; set; } = "";
     public string? Version { get; set; }
     public string? Source { get; set; }
+    /// <summary>
+    /// Absolute path to the package root directory — populated by bridge ≥ 0.4.
+    /// Null when the bridge doesn't expose PackagePath (older versions).
+    /// Use to locate help/ subdirectories for find_help_patches_live.
+    /// </summary>
+    public string? PackagePath { get; set; }
 }
 
 public class BridgeChannelInfo
