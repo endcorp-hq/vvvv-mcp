@@ -6,13 +6,16 @@
     <Nullable>enable</Nullable>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
     <NoWarn>CS1591</NoWarn>
-    <!-- For distribution: compile DLLs into lib/net8.0/ next to the .vl file -->
-    <OutputPath>..\..\lib\net8.0\</OutputPath>
+    <!-- For distribution: compile DLLs into lib/net8.0/ next to the .vl file.
+         NOTE: ..\ from VL.MCP.HDE/src/ is VL.MCP.HDE/ (the package root) — the nuspec
+         glob 'lib/**' and vvvv's binary package loading both resolve relative to it. -->
+    <OutputPath>..\lib\net8.0\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="VL.Core" Version="2025.7.4" />
+    <!-- vvvv provides VL.Core at runtime — never bundle VL.* assemblies (host conflict + license) -->
+    <PackageReference Include="VL.Core" Version="2025.7.4" ExcludeAssets="runtime" />
   </ItemGroup>
 
   <ItemGroup>

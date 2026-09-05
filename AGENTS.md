@@ -14,7 +14,7 @@ verified against the live vvvv instance.
    directly (XML), talks to the bridge over HTTP when vvvv runs.
 2. **`VL.MCP.HDE`** — vvvv editor extension (HDE package) hosting the bridge:
    `HttpListener` REST on `:7123` + MCP-over-SSE on `/sse` + chat host (Open WebUI, `:7125`).
-   Toggle in vvvv menu: **Alt+B** (bridge), **Alt+C** (chat).
+   Bridge starts automatically with the extension (always on, `:7123`); **Alt+C** toggles chat.
 
 Key services (VvvvMcp.Core/Services):
 - `PatchBuilderService` — `build_patch`: one-call subgraph builder (resolve → deps → pins →

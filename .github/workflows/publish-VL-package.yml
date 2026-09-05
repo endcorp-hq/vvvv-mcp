@@ -61,8 +61,41 @@ jobs:
       - name: Build VL.MCP.HDE
         run: dotnet build VL.MCP.HDE\src\VL.MCP.Bridge.csproj --configuration Release
 
+      # The repo .vl references ./src/VL.MCP.Bridge.csproj for the editable-packages dev
+      # workflow. In a binary package that reference (a) cannot resolve and (b) would force
+      # the package (and everything depending on it) editable — see
+      # https://thegraybook.vvvv.org/reference/extending/creating.html. Strip it from the
+      # packaged copy only; the bridge assembly ships via lib/ instead.
+      - name: Strip ProjectDependency from packaged .vl
+        shell: pwsh
+        run: |
+          $vlPath = "VL.MCP.HDE\VL.MCP.HDE.vl"
+          $text = [System.IO.File]::ReadAllText($vlPath)
+          $stripped = ($text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*<ProjectDependency\s' }) -join "`r`n"
+          if ($stripped -eq $text) { Write-Host "No ProjectDependency found — nothing to strip." }
+          [System.IO.File]::WriteAllText($vlPath, $stripped, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "Packaged VL.MCP.HDE.vl prepared (no ProjectDependency)."
+
       - name: Pack with nuspec
         run: nuget pack VL.MCP.HDE\VL.MCP.HDE.nuspec -OutputDirectory nupkg-vl
+
+      # Guard: nuget pack silently produces an "empty" package when a files glob matches
+      # nothing. This exact failure shipped dll-less VL.MCP.HDE packages from 0.2.0 to 0.3.9.
+      - name: Verify package contains the compiled bridge
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem nupkg-vl\*.nupkg | Select-Object -First 1
+          Add-Type -AssemblyName System.IO.Compression
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($pkg.FullName)
+          try {
+            $dll = $zip.Entries | Where-Object { $_.FullName -eq 'lib/net8.0/VL.MCP.Bridge.dll' }
+            if (-not $dll) { throw "Package guard FAILED: lib/net8.0/VL.MCP.Bridge.dll missing from $($pkg.Name)" }
+            $vl = $zip.Entries | Where-Object { $_.FullName -eq 'VL.MCP.HDE.vl' }
+            $reader = New-Object System.IO.StreamReader($vl.Open())
+            $content = $reader.ReadToEnd(); $reader.Dispose()
+            if ($content -match '<ProjectDependency') { throw "Package guard FAILED: packaged VL.MCP.HDE.vl still references a .csproj — it would force the package editable" }
+            Write-Host "Package guard OK: VL.MCP.Bridge.dll present ($([math]::Round($dll.Length/1KB)) KB), packaged .vl has no ProjectDependency."
+          } finally { $zip.Dispose() }
 
       - name: Show package
         shell: pwsh

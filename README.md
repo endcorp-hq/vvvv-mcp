@@ -53,9 +53,9 @@ vvvv-mcp --setup   # re-run if paths changed
 
 `VL.MCP.HDE` is a companion vvvv gamma editor extension that adds two features:
 
-| Feature | Shortcut | What it does |
+| Feature | Activation | What it does |
 |---|---|---|
-| **Bridge** | `Alt+B` toggle | HTTP server on `localhost:7123` — exposes the live vvvv session to any external MCP client (VS Code + Kilo, Claude Desktop, etc.) |
+| **Bridge** | always on | HTTP server on `localhost:7123` — exposes the live vvvv session to any external MCP client (VS Code + Kilo, Claude Desktop, etc.) |
 | **Chat** | `Alt+C` toggle | Launches [Open WebUI](https://openwebui.com) as a chat panel directly inside the vvvv editor, pre-connected to the bridge's MCP tools |
 
 ### Install
@@ -65,9 +65,9 @@ vvvv-mcp --setup   # re-run if paths changed
 nuget install VL.MCP.HDE
 ```
 
-### Bridge mode (`Alt+B`)
+### Bridge mode (always on)
 
-Starts an HTTP server inside vvvv at `localhost:7123`. External MCP clients connect to it directly. The bridge exposes:
+Runs an HTTP server inside vvvv at `localhost:7123` as soon as the extension is loaded. External MCP clients connect to it directly. The bridge exposes:
 - All 12 live-editor tools (documents, errors, log, open/save/reload, undo/redo)
 - MCP/SSE endpoint (`/mcp/sse`) for legacy clients
 - **MCP Streamable HTTP endpoint** (`/mcp`) for Open WebUI and 2025+ clients
@@ -326,7 +326,7 @@ vvvv-mcp/
 │  │  · /mcp     → Streamable HTTP MCP    │◄── Open WebUI         │
 │  │  · /mcp/sse → legacy SSE MCP         │                       │
 │  └──────────────────────────────────────┘                       │
-│       ▲  Alt+B / Alt+C (HDE menu)                               │
+│       ▲  Alt+C (HDE menu) · bridge always on                     │
 │                                                                 │
 │  vvvv.exe ────────────────────────────────────────────────────  │
 │  running patches, compilation, editor state                     │
