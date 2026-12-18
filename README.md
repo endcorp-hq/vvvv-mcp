@@ -1,4 +1,14 @@
-# vvvv-mcp
+# VL.MCP.HDE for vvvv gamma 6.7
+
+[Download the Windows preview](https://github.com/endcorp-hq/vvvv-mcp/releases/download/gamma67-0.3.5-preview.1/VL.MCP.HDE-0.3.5-gamma67.1.zip) | [Setup and test guide](GAMMA_67.md) | [Licence](LICENSE.md)
+
+This fork adapts [VL.MCP.HDE 0.3.5](https://github.com/digitalwannabe/vvvv-mcp/tree/vl-0.3.5) for gamma 6.7. Extract the ZIP and open `VL.MCP.HDE.vl` in a separate session. Connect a Streamable HTTP client to `http://127.0.0.1:7123/mcp`. Alt+C opens chat in the default browser.
+
+The bridge passed local .NET tests on macOS. Windows editor integration still needs testing. Local applications can read and change patches while the extension runs. Start with the included blank test patch. The author requires a paid licence for studio and client work.
+
+## Upstream documentation
+
+The original instructions below describe the upstream packages for newer versions of gamma. For this preview, follow the [gamma 6.7 guide](GAMMA_67.md).
 
 A [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server for [vvvv gamma](https://vvvv.org) — giving AI agents deep knowledge of vvvv's node API, the ability to read, explain and **write** `.vl` patches, generate C# nodes and SDSL shaders, and optionally connect to a **live running vvvv instance** for real-time feedback.
 

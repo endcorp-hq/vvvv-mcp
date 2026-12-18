@@ -1,6 +1,6 @@
 # VL.MCP.HDE for vvvv gamma 6.7
 
-This is an unofficial Windows preview based on [VL.MCP.HDE 0.3.5](https://github.com/digitalwannabe/mcp-gamma-server/tree/5ad176f0d15f53ff49c4716ee0a10a929dfac471). It targets VL 2024.6.7. The author requires a paid licence for business or client use. See [LICENSE.md](LICENSE.md) and [third-party notices](THIRD-PARTY-NOTICES.md). Gamma has its own licensing terms.
+This is an unofficial Windows preview based on [VL.MCP.HDE 0.3.5](https://github.com/digitalwannabe/vvvv-mcp/tree/5ad176f0d15f53ff49c4716ee0a10a929dfac471). It targets VL 2024.6.7. The author requires a paid licence for business or client use. See [LICENSE.md](LICENSE.md) and [third-party notices](THIRD-PARTY-NOTICES.md). Gamma has its own licensing terms.
 
 ## Try the bridge
 
@@ -22,15 +22,13 @@ The .NET 8 build and local transport tests ran on macOS. They covered MCP initia
 
 NuGet flagged [SQLite](https://github.com/advisories/GHSA-2m69-gcr7-jv3q) and [System.Text.Json](https://github.com/advisories/GHSA-8g4q-xg66-9fp4) in the build dependency graph. The preview includes neither library. The bridge works without SQLite and uses the host's .NET 8 JSON runtime. Keep that runtime patched.
 
-To reproduce with Git and the .NET 8 SDK, run these from a fresh directory containing the supplied patch.
+To build from the release tag, use Git and the .NET 8 SDK. The preview was built with SDK 8.0.428. The ZIP also includes a source diff against the upstream 0.3.5 tag.
 
 ```powershell
-git clone https://github.com/digitalwannabe/mcp-gamma-server.git source
+git clone --branch gamma67-0.3.5-preview.1 https://github.com/endcorp-hq/vvvv-mcp.git source
 cd source
-git switch --detach 5ad176f0d15f53ff49c4716ee0a10a929dfac471
-git apply ../gamma67.patch
-dotnet build VL.MCP.HDE/src -c Release --source https://api.nuget.org/v3/index.json -warnaserror
-dotnet run --project src/VvvvMcp.Tests -c Release -- --bridge-only
+dotnet build src/VvvvMcp.Tests -c Release --source https://api.nuget.org/v3/index.json -warnaserror -p:DebugType=None
+dotnet run --no-build --project src/VvvvMcp.Tests -c Release -- --bridge-only
 ```
 
 The two DLLs are in VL.MCP.HDE/lib/net8.0. The blank patch comes from knowledge/templates/vl/empty_new_patch.vl.
