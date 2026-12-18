@@ -226,7 +226,7 @@ public class PluginGeneratorService
                 <GenerateDocumentationFile>True</GenerateDocumentationFile>
               </PropertyGroup>
               <ItemGroup>
-                <PackageReference Include="VL.Core" Version="2025.7.*" />
+                <PackageReference Include="VL.Core" Version="2024.6.7" />
               </ItemGroup>
               <ItemGroup>
                 <Using Include="VL.Core" />

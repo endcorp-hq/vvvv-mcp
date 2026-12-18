@@ -2,37 +2,27 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
   <metadata>
     <id>VL.MCP.HDE</id>
-    <version>0.3.4</version>
+    <version>0.3.5-gamma67.1</version>
     <title>VL.MCP.HDE</title>
     <authors>digital.wannabe</authors>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
     <license type="file">LICENSE.md</license>
     <projectUrl>https://github.com/digitalwannabe/mcp-gamma-server</projectUrl>
     <description>
-vvvv gamma editor extension for AI-assisted patching. Hosts the MCP bridge inside vvvv:
-
-Bridge (localhost:7123, always on) — exposes the live session to any MCP client (VS Code +
-Kilo, Claude Desktop, Cursor, etc.): documents, compile errors with element mapping, the live
-node registry (~19k nodes with exact pins + real types), and build_patch (one-call subgraph
-building, verified against the running instance).
-
-Alt+C — Chat: launches Open WebUI as an embedded browser panel, pre-connected to the full
-MCP tool set (incl. build_patch). Requires uv (https://astral.sh/uv).
-
-Pairs with the vvvv-mcp dotnet tool. Experimental preview — breaking changes expected.
+Unofficial preview for vvvv gamma 6.7 based on VL.MCP.HDE 0.3.5.
+Connect an MCP client to http://127.0.0.1:7123/mcp. Alt+C opens Open WebUI in the
+default browser and needs uv. See LICENSE.md before commercial use.
     </description>
     <tags>VL vvvv vvvv-gamma mcp ai chat bridge hde extension openwebui llm</tags>
     <dependencies>
-      <dependency id="VL.CoreLib" version="2025.7.0" />
-      <dependency id="VL.HDE" version="2025.7.0" />
-      <dependency id="VL.CEF" version="0.8.0" />
-      <dependency id="VL.CEF.Skia" version="0.8.0" />
+      <dependency id="VL.CoreLib" version="2024.6.7" />
+      <dependency id="VL.HDE" version="2024.6.7" />
     </dependencies>
   </metadata>
   <files>
-    <!-- The extension document + compiled bridge (built to ../lib/net8.0) -->
+    <!-- The extension document + compiled bridge (built to lib/net8.0) -->
     <file src="VL.MCP.HDE.vl" target="/" />
-    <file src="lib/**" target="/" />
+    <file src="lib/net8.0/*.dll" target="lib/net8.0" />
     <file src="../LICENSE.md" target="/" />
     <file src="../THIRD-PARTY-NOTICES.md" target="/" />
   </files>

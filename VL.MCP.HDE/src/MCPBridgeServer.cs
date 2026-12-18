@@ -14,7 +14,7 @@ namespace VL.MCP;
 /// <summary>Single source of truth for the bridge version (REST + MCP).</summary>
 internal static class BridgeVersion
 {
-    public const string Current = "0.3.0";
+    public const string Current = "0.3.5-gamma67.1";
 }
 
 /// <summary>
@@ -32,19 +32,14 @@ internal static class BridgeVersion
     private readonly BridgeState _state = new();
     private readonly BridgeLogCapture _logCapture = new();
     private bool _logProviderRegistered;
-    private bool _consoleTeeInstalled;
+    private TextWriter? _priorOut, _priorError, _installedOut, _installedError;
+    private long _retryAfter;
     private McpSseServer? _mcpSse;
     private McpChatHost?  _chatHost;
     private readonly LiveNodeCatalog _nodeCatalog = new();
     private readonly InProcessTools _inProcess = new();
-    // Chat toggle — rising edge of openChat flips _chatEnabled, so both
-    // a momentary bang and a persistent bool work as input
-    private bool _chatEnabled;
     private bool _prevOpenChat;
-    // Set true when a chat window loads /chat — makes a persisted chat window
-    // auto-start Open WebUI after a vvvv restart (no Alt+C needed).
-    private bool _chatWanted;
-    
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -52,7 +47,7 @@ internal static class BridgeVersion
         WriteIndented = false
     };
 
-    public (int Port, bool IsRunning, string? LastError, bool ChatIsReady) Update(
+    public bool Update(
         NodeContext nodeContext,
         int port = 7123,
         bool enabled = true,
@@ -60,7 +55,6 @@ internal static class BridgeVersion
         int chatPort = 7125)
     {
         _nodeContext = nodeContext;
-        string? lastError = null;
 
         // Env var overrides allow running multiple vvvv instances side by side
         // (e.g. a dev instance next to a production one). The MCP client side
@@ -75,18 +69,35 @@ internal static class BridgeVersion
         if (!enabled)
         {
             Stop();
-            return (port, false, null, false);
+            return false;
         }
 
         if (port != _currentPort && _listener is not null)
             Stop();
 
-        if (_listener is null && enabled)
+        if (_listener is null)
         {
+            if (port == _currentPort && Environment.TickCount64 < _retryAfter) return false;
             _currentPort = port;
-            lastError = Start();
+            var error = Start();
+            if (error != null)
+            {
+                Console.Error.WriteLine($"[vvvv-mcp] Bridge failed to start: {error}");
+                Stop();
+                _retryAfter = Environment.TickCount64 + 5000;
+                return false;
+            }
         }
 
+        if (nodeContext is not null)
+            UpdateSession(nodeContext);
+        var isRunning = _listener is not null && _listener.IsListening;
+        if (isRunning) UpdateChat(port, chatPort, openChat);
+        return isRunning;
+    }
+
+    private void UpdateSession(NodeContext nodeContext)
+    {
         // Register ILogger capture provider (once)
         if (!_logProviderRegistered)
         {
@@ -101,13 +112,16 @@ internal static class BridgeVersion
 
         // Tee Console.Out/Error into the same capture buffer (once)
         // This picks up System.Console entries: [OpenWebUI] messages, vvvv Sys log, etc.
-        if (!_consoleTeeInstalled)
+        if (_installedOut is null)
         {
             try
             {
-                Console.SetOut(new ConsoleTee(Console.Out,   _logCapture, Microsoft.Extensions.Logging.LogLevel.Information, "System.Console"));
-                Console.SetError(new ConsoleTee(Console.Error, _logCapture, Microsoft.Extensions.Logging.LogLevel.Warning,     "System.Console.Error"));
-                _consoleTeeInstalled = true;
+                _priorOut = Console.Out;
+                _priorError = Console.Error;
+                Console.SetOut(new ConsoleTee(_priorOut,   _logCapture, Microsoft.Extensions.Logging.LogLevel.Information, "System.Console"));
+                _installedOut = Console.Out;
+                Console.SetError(new ConsoleTee(_priorError, _logCapture, Microsoft.Extensions.Logging.LogLevel.Warning,     "System.Console.Error"));
+                _installedError = Console.Error;
             }
             catch { }
         }
@@ -126,25 +140,26 @@ internal static class BridgeVersion
         }
         catch { }
 
-        var isRunning = _listener is not null && _listener.IsListening;
+    }
 
-        // Rising edge of openChat toggles _chatEnabled — works with both
-        // a persistent bool (Toggle node) and a momentary bang (Command.On Execute)
-        if (openChat && !_prevOpenChat) _chatEnabled = !_chatEnabled;
+    private void UpdateChat(int port, int chatPort, bool openChat)
+    {
+        // Gamma 6 has no HDE WindowFactory. Open the chat page in the OS browser.
+        var launch = openChat && !_prevOpenChat;
         _prevOpenChat = openChat;
-
-        // Drive chat host — server must be up first.
-        // The chat host runs when EITHER the chat is toggled on (Alt+C) OR a chat
-        // window was opened (loading /chat sets _chatWanted — this is what makes a
-        // persisted chat window auto-start Open WebUI after a vvvv restart).
-        var chatState = (IsReady: false, IsStarting: false, LastError: (string?)null, ChatUrl: $"http://localhost:{chatPort}");
-        if (isRunning)
+        _chatHost ??= new McpChatHost();
+        _chatHost.Update(launch, chatPort, port);
+        if (!launch) return;
+        try
         {
-            _chatHost ??= new McpChatHost();
-            chatState = _chatHost.Update(_chatEnabled || _chatWanted, chatPort, port);
+            using var browser = System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo($"http://127.0.0.1:{port}/chat")
+                { UseShellExecute = true });
         }
-
-        return (port, isRunning, lastError, chatState.IsReady);
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Console.Error.WriteLine($"[vvvv-mcp] Could not open the browser: {ex.Message}");
+        }
     }
 
     private string? Start()
@@ -157,7 +172,8 @@ internal static class BridgeVersion
             _listener.Start();
             _inProcess.SetBridgePort(_currentPort);
             _mcpSse   = new McpSseServer(Dispatch);
-            _serverTask = Task.Run(() => RequestLoop(_cts.Token), _cts.Token);
+            var token = _cts.Token;
+            _serverTask = Task.Run(() => RequestLoop(token), token);
             return null;
         }
         catch (Exception ex)
@@ -194,6 +210,14 @@ internal static class BridgeVersion
             var path = request.Url?.AbsolutePath ?? "/";
             var method = request.HttpMethod;
 
+            // Native clients send no Origin. Only allow requests from our own browser page.
+            var origin = request.Headers["Origin"];
+            if (origin != null && origin != $"http://127.0.0.1:{_currentPort}")
+            {
+                response.StatusCode = 403;
+                return;
+            }
+
             // ── MCP routes ────────────────────────────────────────────────────────
             // Streamable HTTP (POST /mcp) — Open WebUI + 2025+ MCP clients
             if (path == "/mcp" && (method == "POST" || method == "OPTIONS"))
@@ -216,15 +240,12 @@ internal static class BridgeVersion
             // ── Chat placeholder / redirect ──
             if (path == "/chat" && method == "GET")
             {
-                // A chat window opened → the user wants chat. Trigger the chat host
-                // startup (idempotent; the startup lock serializes concurrent calls).
-                _chatWanted = true;
-
+                // Only an editor command may start a chat process.
                 // If Open WebUI is already up, go straight there (302) — much more
                 // robust than client-side polling from inside CEF. Otherwise serve
                 // the friendly "setting up" page which keeps polling as a backup.
-                var chatUrl = _chatHost?.ChatUrl ?? "http://localhost:7125";
-                if (await IsChatUpAsync(chatUrl))
+                var chatUrl = _chatHost?.ChatUrl ?? "http://127.0.0.1:7125";
+                if (_chatHost?.IsReady == true && await IsChatUpAsync(chatUrl))
                 {
                     response.StatusCode = 302;
                     response.RedirectLocation = chatUrl;
@@ -237,8 +258,9 @@ internal static class BridgeVersion
 
             // ── Chat readiness probe (same-origin, used by the placeholder page) ──
             if (path == "/api/chat/status" && method == "GET")
-            {                var chatUrl = _chatHost?.ChatUrl ?? "http://localhost:7125";
-                var up = await IsChatUpAsync(chatUrl);
+            {
+                var chatUrl = _chatHost?.ChatUrl ?? "http://127.0.0.1:7125";
+                var up = _chatHost?.IsReady == true && await IsChatUpAsync(chatUrl);
                 // Report ACTUAL reachability, not just the host's internal start state —
                 // Open WebUI may be running even when this host didn't start it (adopted
                 // or started externally). The placeholder only cares "can I redirect yet?".
@@ -323,7 +345,7 @@ internal static class BridgeVersion
                 ("GET", "/api/debug") => HandleDebug(),
                 ("GET", "/api/chat-state") => new
                 {
-                    chatEnabled   = _chatEnabled,
+                    chatEnabled   = _chatHost?.IsReady ?? false,
                     prevOpenChat  = _prevOpenChat,
                     chatHostReady = _chatHost is not null,
                     chatLastError = _chatHost?.LastError,
@@ -564,15 +586,10 @@ internal static class BridgeVersion
             // Fallback: try simpler approach via LoadDocumentInBackground on a new file
             if (method is null)
             {
-                // Create a minimal .vl file first
-                var minimalVl = """
-                    <?xml version="1.0" encoding="utf-8"?>
-                    <Document xmlns:p="property" xmlns:r="reflection" Id="NewDoc000000000000000" LanguageVersion="2025.7.1" Version="0.128">
-                      <NugetDependency Id="NewDocDep00000000000000" Location="VL.CoreLib" Version="2025.7.1" />
-                      <Patch Id="NewDocPatch000000000000" />
-                    </Document>
-                    """;
-                File.WriteAllText(actualPath, minimalVl.Trim());
+                var writer = new VvvvMcp.Core.Services.PatchWriterService(
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<VvvvMcp.Core.Services.PatchWriterService>.Instance);
+                using (var output = File.Open(actualPath, FileMode.CreateNew, FileAccess.Write))
+                    writer.CreateDocument().Save(output);
 
                 var loadMethod = session.GetType().GetMethod("LoadDocumentInBackground",
                     BindingFlags.Public | BindingFlags.Instance);
@@ -1439,7 +1456,6 @@ internal static class BridgeVersion
     private static void WriteJson(HttpListenerResponse response, object data)
     {
         response.ContentType = "application/json";
-        response.AddHeader("Access-Control-Allow-Origin", "*");
         var json = JsonSerializer.SerializeToUtf8Bytes(data, JsonOpts);
         response.ContentLength64 = json.Length;
         response.OutputStream.Write(json, 0, json.Length);
@@ -1456,6 +1472,10 @@ internal static class BridgeVersion
         _serverTask = null;
         _chatHost?.Dispose();
         _chatHost   = null;
+        _prevOpenChat = false;
+        if (_priorOut != null && ReferenceEquals(Console.Out, _installedOut)) Console.SetOut(_priorOut);
+        if (_priorError != null && ReferenceEquals(Console.Error, _installedError)) Console.SetError(_priorError);
+        _installedOut = _installedError = _priorOut = _priorError = null;
     }
 
     /// <summary>

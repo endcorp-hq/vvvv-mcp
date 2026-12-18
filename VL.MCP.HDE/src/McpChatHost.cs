@@ -29,7 +29,7 @@ internal class McpChatHost : IDisposable
     public string? LastError => _lastError;
     /// <summary>Human-readable status for the placeholder page.</summary>
     public string  Status    => _lastError ?? (_ready ? "ready" : "setting up…");
-    public string  ChatUrl   => $"http://localhost:{_chatPort}";
+    public string  ChatUrl   => $"http://127.0.0.1:{_chatPort}";
 
     public (bool IsReady, bool IsStarting, string? LastError, string ChatUrl) Update(
         bool enabled, int chatPort = 7125, int bridgePort = 7123)
@@ -37,11 +37,11 @@ internal class McpChatHost : IDisposable
         _chatPort   = chatPort;
         _bridgePort = bridgePort;
 
-        if (enabled && !_currentEnabled)
+        if (enabled && !_currentEnabled && _startupTask is not { IsCompleted: false })
         {
             _currentEnabled = true;
             _lastError      = null;
-            // Fast path: process (started or adopted) still alive → nothing to do,
+            // Fast path: the process is still alive,
             // the window just re-opens on the existing server.
             if (_process is { HasExited: false } && _ready)
             {
@@ -51,7 +51,8 @@ internal class McpChatHost : IDisposable
             {
                 _cts         = new CancellationTokenSource();
                 _ready       = false;
-                _startupTask = Task.Run(() => StartAsync(_cts.Token));
+                var token = _cts.Token;
+                _startupTask = Task.Run(() => Start(token));
             }
         }
         else if (!enabled && _currentEnabled)
@@ -69,17 +70,14 @@ internal class McpChatHost : IDisposable
             _lastError = _startupTask.Exception?.GetBaseException().Message ?? "Unknown error";
 
         return (_ready, enabled && _startupTask is { IsCompleted: false },
-                _lastError, $"http://localhost:{chatPort}");
+                _lastError, $"http://127.0.0.1:{chatPort}");
     }
 
     // ── Startup ───────────────────────────────────────────────────────────────
 
-    private async Task StartAsync(CancellationToken ct)
+    private void Start(CancellationToken ct)
     {
-        // Machine-wide named mutex: serializes Open WebUI startups across concurrent
-        // Alt+C presses AND HDE hot-recompiles (a new assembly = fresh instance lock,
-        // but the named mutex survives). After a previous start completes, the next
-        // caller ADOPTS the now-running instance instead of spawning a duplicate.
+        // Serialize Open WebUI starts across editor instances.
         using var mutex = new Mutex(initiallyOwned: false, @"Global\vvvv-mcp-chat-start");
         var acquired = false;
         try
@@ -93,12 +91,8 @@ internal class McpChatHost : IDisposable
                 return;
             }
 
-            // Adopt: a healthy Open WebUI may already be listening (previous start,
-            // orphan from an earlier vvvv run, or a start that just completed).
-            if (await TryAdoptExistingAsync(ct))
-                return;
-
-            await StartFreshAsync(ct);
+            // The mutex is thread-affine. Keep acquire/release on this worker thread.
+            StartFreshAsync(ct).GetAwaiter().GetResult();
         }
         finally
         {
@@ -115,19 +109,17 @@ internal class McpChatHost : IDisposable
             return;
         }
 
-        // 2. Port occupied by something that is NOT a healthy Open WebUI.
-        //    Only kill it if it looks like a stale open-webui/uv/python leftover —
-        //    never nuke foreign processes.
-        if (!KillStaleOpenWebUiOnPort(_chatPort))
+        // Never stop or reconfigure another process on a shared workstation.
+        if (System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
+            .GetActiveTcpListeners().Any(endpoint => endpoint.Port == _chatPort))
         {
-            _lastError = $"Port {_chatPort} is occupied by a non-Open-WebUI process. Free it or set VVVV_MCP_CHAT_PORT.";
+            _lastError = $"Port {_chatPort} is occupied. Set VVVV_MCP_CHAT_PORT to a free port.";
             return;
         }
-        await Task.Delay(1500, ct); // give OS time to release the socket
 
         var dataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "vvvv-mcp", "openwebui-data");
+            "vvvv-mcp", "gamma67-openwebui-data");
         Directory.CreateDirectory(dataDir);
 
         // Inject an aiodns stub via PYTHONPATH so aiohttp uses ThreadedResolver instead of
@@ -150,7 +142,7 @@ internal class McpChatHost : IDisposable
 
         // uvx installs open-webui once into a dedicated tool env and reuses it —
         // much faster on subsequent starts, no re-resolve, no re-download.
-        var psi = new ProcessStartInfo(uv, $"run --with open-webui open-webui serve --port {_chatPort}")
+        var psi = new ProcessStartInfo(uv, $"run --with open-webui open-webui serve --host 127.0.0.1 --port {_chatPort}")
         {
             UseShellExecute        = false,
             RedirectStandardOutput = true,
@@ -160,7 +152,7 @@ internal class McpChatHost : IDisposable
         };
         psi.Environment["WEBUI_AUTH"]      = "False";
         psi.Environment["ENABLE_SIGNUP"]   = "False";
-        psi.Environment["OLLAMA_BASE_URL"] = "http://localhost:11434";
+        psi.Environment["OLLAMA_BASE_URL"] = "http://127.0.0.1:11434";
         psi.Environment["DATA_DIR"]        = dataDir;   // explicit: always same location
 
         // Prepend our stub directory to PYTHONPATH so the aiodns stub shadows the real package.
@@ -169,6 +161,7 @@ internal class McpChatHost : IDisposable
             ? stubDir
             : $"{stubDir};{existingPythonPath}";
 
+        ct.ThrowIfCancellationRequested();
         _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         _process.OutputDataReceived += (_, e) => ForwardOpenWebUiLine(e.Data, isError: false);
         _process.ErrorDataReceived  += (_, e) => ForwardOpenWebUiLine(e.Data, isError: true);
@@ -186,6 +179,7 @@ internal class McpChatHost : IDisposable
         while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
         {
             await Task.Delay(2000, ct);
+            if (_process is null || _process.HasExited) { _lastError = "Open WebUI exited."; return; }
             try
             {
                 using var tcp = new TcpClient();
@@ -210,8 +204,8 @@ internal class McpChatHost : IDisposable
     {
         try
         {
-            var baseUrl  = $"http://localhost:{_chatPort}";
-            var mcpUrl   = $"http://localhost:{_bridgePort}/mcp";
+            var baseUrl  = $"http://127.0.0.1:{_chatPort}";
+            var mcpUrl   = $"http://127.0.0.1:{_bridgePort}/mcp";
 
             // 1. Get auth token — WEBUI_AUTH=False allows empty credentials
             using var authReq  = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/auths/signin")
@@ -322,109 +316,6 @@ internal class McpChatHost : IDisposable
             || line.Contains("Failed", StringComparison.OrdinalIgnoreCase)
             || line.Contains("bind", StringComparison.OrdinalIgnoreCase)
             || line.Contains("error", StringComparison.Ordinal);
-    }
-
-    // ── Port + process cleanup ────────────────────────────────────────────────
-
-    /// <summary>
-    /// If a healthy Open WebUI already answers on the chat port, adopt it instead
-    /// of starting a second instance. Returns true when adopted.
-    /// </summary>
-    private async Task<bool> TryAdoptExistingAsync(CancellationToken ct)
-    {
-        try
-        {
-            using var resp = await Http.GetAsync($"http://127.0.0.1:{_chatPort}/", ct);
-            if (!resp.IsSuccessStatusCode) return false;
-            var body = await resp.Content.ReadAsStringAsync(ct);
-            var looksLikeOpenWebUi =
-                body.Contains("Open WebUI", StringComparison.OrdinalIgnoreCase) ||
-                body.Contains("open-webui", StringComparison.OrdinalIgnoreCase) ||
-                body.Contains("openwebui",   StringComparison.OrdinalIgnoreCase);
-            if (!looksLikeOpenWebUi) return false;
-
-            var pid = FindPidOnPort(_chatPort);
-            if (pid > 0)
-            {
-                try
-                {
-                    _process = Process.GetProcessById(pid);
-                    _process.EnableRaisingEvents = true;
-                    _process.Exited += (_, _) =>
-                    {
-                        if (_currentEnabled) _lastError = "Open WebUI exited unexpectedly.";
-                        _ready = false;
-                    };
-                }
-                catch { }
-            }
-
-            Console.WriteLine($"[vvvv-mcp] Adopting already-running Open WebUI on port {_chatPort} (PID {pid})");
-            _ready = true;
-            if (!_mcpRegistered)
-            {
-                // Non-fatal: a failed MCP registration must not undo a successful adopt.
-                try { await RegisterMcpServerAsync(ct); }
-                catch (Exception ex) { Console.WriteLine($"[vvvv-mcp] MCP registration failed (non-fatal): {ex.Message}"); }
-            }
-            return true;
-        }
-        catch { return false; }
-    }
-
-    /// <summary>
-    /// Kills the process listening on the port ONLY if it looks like a stale
-    /// Open WebUI leftover (python/uv process). Returns false (and kills nothing)
-    /// when a foreign process owns the port or the port is free.
-    /// </summary>
-    private bool KillStaleOpenWebUiOnPort(int port)
-    {
-        var pid = FindPidOnPort(port);
-        if (pid <= 0) return true; // port free
-
-        try
-        {
-            var proc = Process.GetProcessById(pid);
-            var name = proc.ProcessName.ToLowerInvariant();
-            var looksStale = name.Contains("python") || name.Contains("uv");
-            if (!looksStale)
-            {
-                Console.WriteLine($"[vvvv-mcp] Port {port} held by foreign process {proc.ProcessName} (PID {pid}) — not killing it.");
-                return false;
-            }
-            Console.WriteLine($"[vvvv-mcp] Killing stale Open WebUI process {proc.ProcessName} (PID {pid}) on port {port}");
-            proc.Kill(entireProcessTree: true);
-            return true;
-        }
-        catch { return true; } // process already gone
-    }
-
-    private static int FindPidOnPort(int port)
-    {
-        try
-        {
-            var p = Process.Start(new ProcessStartInfo("netstat", "-ano")
-            {
-                UseShellExecute        = false,
-                RedirectStandardOutput = true,
-                CreateNoWindow         = true
-            });
-            if (p is null) return -1;
-            var output = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(3000);
-
-            foreach (var line in output.Split('\n'))
-            {
-                if (!line.Contains($":{port} ") && !line.Contains($":{port}\t")) continue;
-                if (!line.Contains("LISTENING")) continue;
-                var parts = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length < 5) continue;
-                if (int.TryParse(parts[^1], out var pid) && pid > 0)
-                    return pid;
-            }
-        }
-        catch { }
-        return -1;
     }
 
     private void KillProcess()

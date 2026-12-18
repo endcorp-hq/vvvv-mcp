@@ -101,14 +101,16 @@ internal class LivePinWriter
                 }
                 var clrType = parsed.GetType();
                 var ctv = _compileTimeValueFrom!.Invoke(null, new object?[] { parsed, true, uid, clrType });
-                var newPin = withValue.Invoke(pin, new object?[] { ctv });
+                var newPin = withValue.Invoke(pin, new object?[] { ctv })
+                    ?? throw new InvalidOperationException("WithValue returned no pin.");
 
                 // Replace in the solution and commit (undo-integrated).
                 // ReplaceDescendent<TContainer> is generic — close it with the solution's type.
                 var replaceMethod = _replaceDescendent!;
                 if (replaceMethod.ContainsGenericParameters)
                     replaceMethod = replaceMethod.MakeGenericMethod(solution.GetType());
-                var nextSolution = replaceMethod.Invoke(null, new[] { solution, newPin });
+                var nextSolution = replaceMethod.Invoke(null, new[] { solution, newPin })
+                    ?? throw new InvalidOperationException("Replacing the pin returned no solution.");
                 var canvas = ReadMember(pin, "ParentCanvas") ?? ReadMember(element, "ParentCanvas")
                           ?? ReadMember(solution, "Canvas");
                 _makeCurrent!.Invoke(null, new[] { nextSolution, SetPinUpdateKind, canvas });
@@ -221,6 +223,7 @@ internal class LivePinWriter
                 replaceMethod = replaceMethod.MakeGenericMethod(solution.GetType());
 
             var nextSolution = replaceMethod.Invoke(null, new[] { solution, newDoc });
+            if (nextSolution is null) return "Replacing the document returned no solution.";
 
             // Use the document's ImplicitEntryPointCanvas so vvvv knows which canvas to
             // refresh. Without this (null), MakeCurrent has no canvas to navigate to and

@@ -33,7 +33,6 @@ internal class McpSseServer
 
     public async Task HandleStreamableHttpAsync(HttpListenerContext ctx, CancellationToken ct)
     {
-        ctx.Response.AddHeader("Access-Control-Allow-Origin", "*");
         ctx.Response.AddHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
         ctx.Response.AddHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
 
@@ -55,11 +54,17 @@ internal class McpSseServer
             var method   = req?["method"]?.GetValue<string>() ?? "";
             var params_  = req?["params"];
 
+            if (id is null && method.StartsWith("notifications/", StringComparison.Ordinal))
+            {
+                ctx.Response.StatusCode = 202;
+                return;
+            }
+
             object result = method switch
             {
                 "initialize"   => (object)new
                 {
-                    protocolVersion = "2024-11-05",
+                    protocolVersion = "2025-03-26",
                     capabilities    = new { tools = new { listChanged = false } },
                     serverInfo      = new { name = "vvvv-mcp-bridge", version = BridgeVersion.Current }
                 },
@@ -96,7 +101,6 @@ internal class McpSseServer
         var sessionId = Guid.NewGuid().ToString("N");
         ctx.Response.ContentType = "text/event-stream";
         ctx.Response.Headers.Add("Cache-Control", "no-cache");
-        ctx.Response.Headers.Add("Access-Control-Allow-Origin", "*");
         ctx.Response.Headers.Add("Connection", "keep-alive");
         ctx.Response.StatusCode = 200;
 

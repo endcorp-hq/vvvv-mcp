@@ -25,7 +25,7 @@ public class PatchWriterService
 
     // Default version read from the empty_new_patch.vl template when available.
     // Hardcoded fallback matches what the template currently contains.
-    private const string DefaultLanguageVersion = "2025.7.1-0156-gdf75a792b5";
+    private const string DefaultLanguageVersion = "2024.6.7";
     private const string DefaultDocVersion      = "0.128";
 
     public PatchWriterService(ILogger<PatchWriterService> logger, TemplateService? templateService = null)
@@ -437,7 +437,7 @@ public class PatchWriterService
             return;
         }
 
-        version ??= root.Attribute("LanguageVersion")?.Value ?? "2025.7.0";
+        version ??= root.Attribute("LanguageVersion")?.Value ?? DefaultLanguageVersion;
         root.Add(new XElement("NugetDependency",
             new XAttribute("Id", VlIdGenerator.NewId()),
             new XAttribute("Location", packageName),

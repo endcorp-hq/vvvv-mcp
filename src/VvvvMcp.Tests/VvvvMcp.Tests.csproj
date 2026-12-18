@@ -9,6 +9,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\VvvvMcp.Core\VvvvMcp.Core.csproj" />
+    <ProjectReference Include="../../VL.MCP.HDE/src/VL.MCP.Bridge.csproj" />
+    <PackageReference Include="VL.Core" Version="[2024.6.7]" />
   </ItemGroup>
 
 </Project>

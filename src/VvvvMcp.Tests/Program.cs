@@ -1,6 +1,12 @@
 using VvvvMcp.Core.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 
+if (args is ["--bridge-only"])
+{
+    await BridgeSmoke.RunAsync();
+    return 0;
+}
+
 Console.WriteLine("=== vvvv-mcp Smoke Test ===");
 Console.WriteLine();
 
@@ -55,7 +61,7 @@ Console.WriteLine("[2] Testing PatchReaderService...");
 var patchLogger = NullLogger<PatchReaderService>.Instance;
 var patchReader = new PatchReaderService(patchLogger);
 
-var patchPath = @"x:\_dev\vvvv-mcp\VVVVNodeAnalyzer\simple patch.vl";
+var patchPath = args.Length > 1 ? args[1] : Path.Combine(Path.GetDirectoryName(catalogPath)!, "..", "simple patch.vl");
 if (File.Exists(patchPath))
 {
     var patch = patchReader.ReadPatch(patchPath);
@@ -102,6 +108,18 @@ Console.WriteLine();
 
 // Test 4: PatchBuilderService — the rotating-box scenario in ONE call (catalog fallback)
 Console.WriteLine("[4] Testing PatchBuilderService (build_patch, offline catalog)...");
+// The offline export describes the Box class, not the process used by the example.
+// Supply the actual process pins from the sample only for this offline fixture.
+var box = catalog.GetByName("Box").Single(n => n.Category == "Stride.Models");
+var sampleBox = patchReader.ReadPatch(patchPath).AllNodes.Single(n => n.Reference.NodeName == "Box");
+box.Inputs.Clear();
+box.Outputs.Clear();
+foreach (var pin in sampleBox.Pins)
+{
+    var pins = pin.Kind == "InputPin" ? box.Inputs : box.Outputs;
+    pins.Add(new(pin.Name, "Object", IsHidden: pin.IsHidden));
+}
+
 var writerLogger = NullLogger<PatchWriterService>.Instance;
 var writer = new PatchWriterService(writerLogger);
 var bridgeLogger = NullLogger<BridgeClientService>.Instance;
@@ -129,7 +147,7 @@ var spec = """
     { "key": "speed", "type": "Vector3", "value": "0.25, 0, 0", "comment": "rotations per second" }
   ],
   "links": [
-    { "from": "speed",        "to": "rot.Angular Delta" },
+    { "from": "speed",        "to": "rot.Angular Speed" },
     { "from": "rot.Result",   "to": "box.Transformation" },
     { "from": "mat.Output",   "to": "box.Material" },
     { "from": "box.Entity",   "to": "scene.Child" },
@@ -160,23 +178,12 @@ if (built.Links.Count != 6)
     return 1;
 }
 
-// Copy to the vvvv sketches folder for visual inspection in the editor
-var sketchCopy = Path.Combine(
-    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-    "vvvv", "gamma-preview", "Sketches", "vvvv-mcp-rotating-box-2.vl");
-try
-{
-    Directory.CreateDirectory(Path.GetDirectoryName(sketchCopy)!);
-    File.Copy(testPatch, sketchCopy, overwrite: true);
-    Console.WriteLine($"  OK Copied to {sketchCopy} for visual check");
-}
-catch (Exception ex) { Console.WriteLine($"  (sketch copy failed: {ex.Message})"); }
-
 // XML sanity: file must parse and contain NugetDependency
 var xdoc = System.Xml.Linq.XDocument.Load(testPatch);
-if (xdoc.Root?.Element("NugetDependency") is null)
+if (xdoc.Root?.Element("NugetDependency") is null ||
+    built.LanguageVersion != "2024.6.7" || built.Dependencies.Any(dep => dep.Version != "2024.6.7"))
 {
-    Console.WriteLine("  ERROR: no NugetDependency in generated file");
+    Console.WriteLine("  ERROR: missing dependencies or incompatible version");
     return 1;
 }
 Console.WriteLine("  OK XML valid, dependencies present");
@@ -196,6 +203,7 @@ var variant = catalog.FindTolerant("Rotation (Successive)");
 Console.WriteLine($"  OK FindTolerant('Rotation (Successive)'): {variant.Count} match(es)");
 
 Console.WriteLine();
+await BridgeSmoke.RunAsync();
 Console.WriteLine("=== All tests passed ===");
 return 0;
 

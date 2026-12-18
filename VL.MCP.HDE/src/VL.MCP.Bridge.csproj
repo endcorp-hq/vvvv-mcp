@@ -7,12 +7,12 @@
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
     <NoWarn>CS1591</NoWarn>
     <!-- For distribution: compile DLLs into lib/net8.0/ next to the .vl file -->
-    <OutputPath>..\..\lib\net8.0\</OutputPath>
+    <OutputPath>..\lib\net8.0\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="VL.Core" Version="2025.7.4" />
+    <PackageReference Include="VL.Core" Version="[2024.6.7]" ExcludeAssets="runtime" />
   </ItemGroup>
 
   <ItemGroup>
